@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WSR Automation</title>
+<link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+<header>
+  <h1>WSR Automation</h1>
+  <input id="reportTitle" class="report-title" value="Weekly Status Report" aria-label="Report title">
+  <span id="dateBadge" class="badge"></span>
+  <span id="prevBadge" class="badge muted"></span>
+</header>
+
+<div id="dots" class="dots"></div>
+
+<main class="viewport">
+  <div id="track" class="track"></div>
+</main>
+
+<footer>
+  <button id="backBtn" class="btn ghost">← Back</button>
+  <span id="status" class="status"></span>
+  <button id="finishBtn" class="btn ghost">Finish &amp; choose template</button>
+  <button id="nextBtn" class="btn primary">Next slide →</button>
+</footer>
+
+<template id="slideTpl">
+  <section class="slide">
+    <div class="col left">
+      <h2>Slide <span class="num"></span></h2>
+      <label>Slide title
+        <input class="title" placeholder="e.g. Project Milestones">
+      </label>
+      <label>Data (type or paste)
+        <textarea class="raw" rows="9" placeholder="Enter this week's data for this slide…"></textarea>
+      </label>
+      <div class="row">
+        <label class="btn small ghost filebtn">Import file (txt, csv, docx, xlsx, pdf)
+          <input type="file" class="docFile" accept=".txt,.md,.csv,.json,.docx,.xlsx,.pdf" hidden>
+        </label>
+      </div>
+
+      <h3>Images</h3>
+      <div class="images"></div>
+      <div class="row">
+        <label class="btn small ghost filebtn">+ Add image
+          <input type="file" class="imgFile" accept="image/png,image/jpeg,image/gif,image/webp" hidden>
+        </label>
+        <button class="btn small danger delSlide">Delete slide</button>
+      </div>
+    </div>
+
+    <div class="col right">
+      <div class="panel">
+        <div class="panel-head">
+          <strong>Claude</strong>
+          <button class="btn primary compile">Compile with Claude</button>
+        </div>
+        <div class="history">
+          <div class="hist-line">
+            <strong>Earlier reports</strong>
+            <select class="histMode" aria-label="Which earlier reports to use">
+              <option value="latest">Latest only</option>
+              <option value="range">Date range</option>
+              <option value="off">Don't use</option>
+            </select>
+            <span class="rangeBox" hidden>
+              from <select class="histFrom" aria-label="From date"></select>
+              to <select class="histTo" aria-label="To date"></select>
+            </span>
+          </div>
+          <div class="hist-note muted"></div>
+        </div>
+        <div class="bullets-box">
+          <h3>Slide points <small>(editable)</small></h3>
+          <ul class="bullets"></ul>
+          <div class="empty muted">No points yet. Enter data / images, then compile.</div>
+        </div>
+        <div class="chart-offer" hidden>
+          <span class="offer-text"></span>
+          <button class="btn small primary offerYes">Add chart</button>
+          <button class="btn small offerNo">No thanks</button>
+        </div>
+        <div class="chart-box" hidden>
+          <div class="chart-head"><strong>Chart</strong>
+            <button class="btn small danger rmChart">Remove</button></div>
+          <div class="chart-svg"></div>
+        </div>
+        <button class="btn small ghost addChart" hidden>+ Add a chart</button>
+        <div class="preview-wrap" hidden>
+          <div class="chart-head"><strong>Slide preview</strong><span class="pv-badge"></span></div>
+          <div class="preview"><div class="pv-inner">
+            <div class="pv-title"></div>
+            <div class="pv-body">
+              <ul class="pv-bullets"></ul>
+              <div class="pv-right"><div class="chart-svg pv-chart"></div><div class="pv-imgs"></div></div>
+            </div>
+          </div></div>
+          <div class="muted pv-note">Approximate layout. The exported file uses your chosen template's fonts and colours.</div>
+        </div>
+        <div class="chat"></div>
+        <div class="chat-input">
+          <input class="msg" placeholder="Ask Claude to change something… (Enter to send)">
+          <button class="btn send">Send</button>
+        </div>
+        <button class="btn accept">✓ Looks good — accept this slide</button>
+      </div>
+    </div>
+  </section>
+</template>
+
+<template id="finalTpl">
+  <section class="slide final">
+    <div class="col full">
+      <h2>Choose a template</h2>
+      <p class="muted">Templates come from the <code>ppt_templates/</code> folder. Only accepted slides are exported.</p>
+      <div class="templates"></div>
+      <h3>Slides in this report</h3>
+      <ol class="summary"></ol>
+      <button class="btn primary big generate">Generate PowerPoint</button>
+    </div>
+  </section>
+</template>
+
+<script src="{{ url_for('static', filename='app.js') }}"></script>
+</body>
+</html>
