@@ -105,9 +105,10 @@ function buildSlide(s, index) {
     const f = e.target.files[0]; if (!f) return;
     const fd = new FormData(); fd.append("file", f);
     try {
-      const { text } = await j(`/api/slides/${s.id}/extract`, { method: "POST", body: fd });
+      const { text, warning } = await j(`/api/slides/${s.id}/extract`, { method: "POST", body: fd });
       raw.value = (raw.value ? raw.value + "\n\n" : "") + text;
       raw.dispatchEvent(new Event("input"));
+      setStatus(warning || `Imported ${f.name} ✓`, !!warning);
     } catch (err) { setStatus(err.message, true); }
     e.target.value = "";
   };
@@ -141,7 +142,7 @@ function buildSlide(s, index) {
   paintChart(el, s);
   loadHistory(el, s);
 
-  const busy = on => el.querySelectorAll(".compile,.send,.accept,.msg,.offerYes,.offerNo,.addChart").forEach(b => (b.disabled = on));
+  const busy = on => el.querySelectorAll(".compile,.send,.accept,.msg,.offerYes,.offerNo,.addChart,.clearResp").forEach(b => (b.disabled = on));
   async function ask(message) {
     busy(true); setStatus("Claude is thinking…");
     try {
@@ -159,6 +160,16 @@ function buildSlide(s, index) {
     await j(`/api/slides/${s.id}/chart-decision`, { method: "POST", json: { decision: d } });
     s.chart_decision = d; s.chart_suggestion = ""; if (d === "no") s.chart = null;
     paintChart(el, s);
+  };
+  $(".clearResp", el).onclick = async () => {
+    const what = s.accepted ? "This slide is accepted; clearing removes it from the deck until you compile and accept again.\n\n" : "";
+    if (!confirm(`${what}Clear Claude's chat, draft points and chart for this slide? Your data, images and title are kept.`)) return;
+    try {
+      await api(`/api/slides/${s.id}/clear`, { method: "POST" });
+      Object.assign(s, { chat: [], bullets: [], accepted: false, chart: null, chart_decision: null, chart_suggestion: "" });
+      chat.innerHTML = "";
+      paintBullets(el, s); paintChart(el, s); renderDots(); setStatus("Responses cleared");
+    } catch (err) { setStatus(err.message, true); }
   };
   $(".offerYes", el).onclick = async () => { await decide("yes"); ask("Yes, please add that chart."); };
   $(".addChart", el).onclick = async () => { await decide("yes"); ask("Please add a chart for this slide's data."); };

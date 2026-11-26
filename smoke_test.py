@@ -103,4 +103,32 @@ print("decision 'no' respected")
 old = {"date": "2019-01-01", "title": "t", "slides": [{"id": "x", "title": "T", "raw_text": "", "images": [], "chat": [], "bullets": ["b"], "accepted": True}]}
 (storage.DATA_DIR / "2019-01-01.json").write_text(json.dumps(old))
 assert storage.load("2019-01-01")["slides"][0]["history"]["mode"] == "latest"
+# 6b) clear responses: Claude's side is wiped, the user's own input is kept
+before = c.get("/api/report").get_json()["report"]["slides"][0]
+assert before["chat"] and before["bullets"] and before["raw_text"]
+assert c.post(f"/api/slides/{sid}/clear").status_code == 200
+after = c.get("/api/report").get_json()["report"]["slides"][0]
+assert (after["chat"], after["bullets"], after["chart"], after["accepted"], after["chart_decision"]) == ([], [], None, False, None)
+assert after["raw_text"] == before["raw_text"] and after["title"] == before["title"] and after["images"] == before["images"]
+print("clear responses ok (input kept)")
+
+# 7) Excel import: sheet whose declared size is wrong ("A1") must still be read in full
+import re, zipfile  # noqa: E402
+import openpyxl  # noqa: E402
+wb = openpyxl.Workbook(); ws = wb.active; ws.title = "Page 1"
+ws.append(["Number", "Priority", "State"]); ws.append(["INC001", "P1", "Open"]); ws.append(["INC002", "P2", "Closed"])
+ws["E1"] = "=1+1"  # formula that was never calculated (no cached value)
+raw = io.BytesIO(); wb.save(raw)
+bad = io.BytesIO()
+with zipfile.ZipFile(io.BytesIO(raw.getvalue())) as zin, zipfile.ZipFile(bad, "w") as zout:
+    for item in zin.infolist():
+        d = zin.read(item.filename)
+        if item.filename == "xl/worksheets/sheet1.xml":
+            d = re.sub(rb'<dimension ref="[^"]*"/>', b'<dimension ref="A1"/>', d)
+        zout.writestr(item, d)
+x = c.post(f"/api/slides/{sid}/extract", data={"file": (io.BytesIO(bad.getvalue()), "inc.xlsx")}, content_type="multipart/form-data").get_json()
+assert "INC002 | P2 | Closed" in x["text"] and "=1+1" in x["text"] and x["warning"] is None, x
+hdr = c.post(f"/api/slides/{sid}/extract", data={"file": (io.BytesIO(b"Number\n"), "h.csv")}, content_type="multipart/form-data").get_json()
+assert hdr["warning"] and "Only" in hdr["warning"]
+print("excel import ok (bad dimension + uncached formula), header-only warning ok")
 print("ALL OK")

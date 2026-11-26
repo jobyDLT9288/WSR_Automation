@@ -42,7 +42,7 @@ def _slide(report, slide_id):
 def _extract_text(filename: str, data: bytes) -> str:
     ext = Path(filename).suffix.lower()
     if ext in {".txt", ".md", ".csv", ".json", ".log"}:
-        return data.decode("utf-8", errors="replace")
+        return data.decode("utf-8-sig", errors="replace")  # -sig drops the BOM Excel adds to CSVs
     if ext == ".docx":
         import docx
         d = docx.Document(io.BytesIO(data))
@@ -53,13 +53,29 @@ def _extract_text(filename: str, data: bytes) -> str:
         return "\n".join(lines)
     if ext == ".xlsx":
         import openpyxl
-        wb = openpyxl.load_workbook(io.BytesIO(data), data_only=True, read_only=True)
+        # Not read_only: that mode trusts the sheet's declared size, and some exporters declare "A1",
+        # which silently truncates the sheet to one cell.
+        values = openpyxl.load_workbook(io.BytesIO(data), data_only=True)
+        formulas = openpyxl.load_workbook(io.BytesIO(data), data_only=False)  # for never-calculated formulas
         out = []
-        for ws in wb.worksheets:
-            out.append(f"## Sheet: {ws.title}")
-            for row in ws.iter_rows(values_only=True):
-                if any(c is not None for c in row):
-                    out.append(" | ".join("" if c is None else str(c) for c in row))
+        for ws in values.worksheets:
+            if ws.sheet_state != "visible":
+                continue
+            fws = formulas[ws.title]
+            lines = []
+            for row in ws.iter_rows():
+                cells = []
+                for c in row:
+                    v = c.value
+                    if v is None:  # formula with no cached result: show the formula instead of a blank
+                        f = fws[c.coordinate].value
+                        v = f if isinstance(f, str) and f.startswith("=") else None
+                    cells.append("" if v is None else str(v))
+                if any(cells):
+                    lines.append(" | ".join(cells).rstrip(" |"))
+            if lines:
+                out.append(f"## Sheet: {ws.title}")
+                out += lines
         return "\n".join(out)
     if ext == ".pdf":
         from pypdf import PdfReader
@@ -160,7 +176,16 @@ def extract(sid):
     f = request.files.get("file")
     if not f:
         abort(400, "No file")
-    return jsonify(text=_extract_text(f.filename, f.read()))
+    text = _extract_text(f.filename, f.read())
+    # lines that are not "## Sheet:" headings; if the file yields almost nothing, tell the user
+    body = [l for l in text.splitlines() if l.strip() and not l.startswith("## Sheet:")]
+    warning = None
+    if len(body) < 2 and Path(f.filename).suffix.lower() in {".xlsx", ".csv"}:
+        warning = (f"Only {len(body)} row(s) were read from {f.filename}. "
+                   "Check the file has data on a visible sheet (not just a header).")
+    elif not text.strip():
+        warning = f"No text could be read from {f.filename}."
+    return jsonify(text=text, warning=warning)
 
 
 @app.post("/api/slides/<sid>/images")
@@ -248,6 +273,16 @@ def chat(sid):
     storage.save(report)
     return jsonify(reply=reply, bullets=s["bullets"], chart=s["chart"],
                    chart_suggestion=s["chart_suggestion"], chart_decision=s["chart_decision"])
+
+
+@app.post("/api/slides/<sid>/clear")
+def clear_responses(sid):
+    """Wipe everything Claude produced for this slide; keep what the user entered."""
+    report = storage.get_or_create(_day())
+    _, s = _slide(report, sid)
+    s.update(chat=[], bullets=[], accepted=False, chart=None, chart_decision=None, chart_suggestion="")
+    storage.save(report)
+    return jsonify(ok=True)
 
 
 @app.post("/api/slides/<sid>/chart-decision")

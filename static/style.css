@@ -45,6 +45,7 @@ label input, label textarea { margin-top: 4px; color: var(--ink); }
 .panel { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 14px;
   display: flex; flex-direction: column; gap: 10px; min-height: 100%; }
 .panel-head { display: flex; justify-content: space-between; align-items: center; }
+.head-actions { display: flex; gap: 8px; align-items: center; }
 .history { border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; }
 .hist-line { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 13px; }
 .hist-line select { width: auto; padding: 4px 8px; }
