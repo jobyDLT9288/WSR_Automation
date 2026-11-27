@@ -131,4 +131,38 @@ assert "INC002 | P2 | Closed" in x["text"] and "=1+1" in x["text"] and x["warnin
 hdr = c.post(f"/api/slides/{sid}/extract", data={"file": (io.BytesIO(b"Number\n"), "h.csv")}, content_type="multipart/form-data").get_json()
 assert hdr["warning"] and "Only" in hdr["warning"]
 print("excel import ok (bad dimension + uncached formula), header-only warning ok")
+
+# 8) designed-deck template (no placeholders): cover kept, header/footer copied, content placed in between
+import pptx_builder  # noqa: E402
+deck_tpl = next((t for t in pptx_builder.list_templates() if t.startswith("WTA_")), None)
+if deck_tpl:
+    day = "2099-01-01"
+    Image.new("RGB", (600, 400), "teal").save(storage.image_dir(day) / "p.png")
+    line = {"type": "line", "title": "Tickets per week", "y_label": "Tickets", "categories": ["W1", "W2", "W3"],
+            "series": [{"name": "Open", "values": [3, 5, 4]}]}
+    def sl(**kw):
+        s = storage.new_slide(); s.update(bullets=["One point", "Another point that is a bit longer than the first"], **kw); return s
+    rep = {"date": day, "title": "Weekly Status Report", "period": "23 – 29 November 2026", "slides": [
+        sl(title="Incident breakdown", headline="45 of 86 incidents are false positives"),
+        sl(title="Trend", headline="Open tickets peaked in week 2 at five", chart=line),
+        sl(title="Evidence", chart=line, images=[{"file": "p.png", "description": ""}]),
+        storage.new_slide()]}  # no bullets -> skipped
+    outp = tmp / "deck.pptx"; outp.write_bytes(pptx_builder.build(deck_tpl, rep).read())
+    prs2 = Presentation(outp); sl2 = list(prs2.slides)
+    assert len(sl2) == 4, f"cover + 3 content slides expected, got {len(sl2)}"
+    texts = lambda s: {sh.name: sh.text_frame.text for sh in s.shapes if sh.has_text_frame}
+    assert texts(sl2[0])["Date"] == "23 – 29 November 2026", texts(sl2[0])
+    t1 = texts(sl2[1])
+    assert t1["Kicker"] == "INCIDENT BREAKDOWN" and t1["Title"].startswith("45 of 86") and t1["Page number"] == "2"
+    assert "23 – 29 November 2026" in t1["Footer"] and "16 – 22" not in t1["Footer"], t1["Footer"]
+    assert texts(sl2[3])["Title"] == "Evidence" and texts(sl2[3])["Page number"] == "4"  # no headline -> title
+    assert any(sh.has_chart for sh in sl2[2].shapes) and any(sh.shape_type == 13 for sh in sl2[3].shapes)
+    for n, s in enumerate(sl2[1:], 2):
+        for shp in s.shapes:
+            assert shp.width > 0 and shp.height > 0, (n, shp.name)
+            assert shp.left >= 0 and shp.top >= 0 and shp.left + shp.width <= prs2.slide_width + 10 \
+                and shp.top + shp.height <= prs2.slide_height + 10, (n, shp.name, "off-slide")
+    print("designed deck ok:", len(sl2), "slides, period replaced, chrome copied, charts/images placed")
+else:
+    print("designed deck test skipped (no WTA_* template)")
 print("ALL OK")

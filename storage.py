@@ -34,6 +34,7 @@ def normalize_slide(s: dict) -> dict:
     s.setdefault("images", [])      # [{"file": "abc.png", "description": "..."}]
     s.setdefault("chat", [])        # [{"role": "assistant"|"user", "content": str, "raw": str|None}]
     s.setdefault("bullets", [])
+    s.setdefault("headline", "")    # one-sentence takeaway used as the slide headline in designed decks
     s.setdefault("accepted", False)
     s.setdefault("chart", None)             # validated chart spec, see charts.py
     s.setdefault("chart_decision", None)    # None = not asked yet, "yes", "no"
@@ -69,7 +70,7 @@ def save(report: dict) -> None:
 def get_or_create(day: str) -> dict:
     report = load(day)
     if report is None:
-        report = {"date": day, "title": "Weekly Status Report", "slides": [new_slide()]}
+        report = {"date": day, "title": "Weekly Status Report", "period": "", "slides": [new_slide()]}
         save(report)
     return report
 

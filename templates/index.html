@@ -10,6 +10,7 @@
 <header>
   <h1>WSR Automation</h1>
   <input id="reportTitle" class="report-title" value="Weekly Status Report" aria-label="Report title">
+  <input id="reportPeriod" class="period" placeholder="Reporting period, e.g. 23 – 29 November 2026" aria-label="Reporting period">
   <span id="dateBadge" class="badge"></span>
   <span id="prevBadge" class="badge muted"></span>
 </header>
@@ -78,6 +79,8 @@
           <div class="hist-note muted"></div>
         </div>
         <div class="bullets-box">
+          <label class="hl">Headline <small>(one-sentence takeaway used as the slide title)</small>
+            <input class="headline" maxlength="120" placeholder="Claude will propose one when it compiles"></label>
           <h3>Slide points <small>(editable)</small></h3>
           <ul class="bullets"></ul>
           <div class="empty muted">No points yet. Enter data / images, then compile.</div>
@@ -96,6 +99,7 @@
         <div class="preview-wrap" hidden>
           <div class="chart-head"><strong>Slide preview</strong><span class="pv-badge"></span></div>
           <div class="preview"><div class="pv-inner">
+            <div class="pv-kicker"></div>
             <div class="pv-title"></div>
             <div class="pv-body">
               <ul class="pv-bullets"></ul>

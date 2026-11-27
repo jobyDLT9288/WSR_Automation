@@ -112,7 +112,9 @@ def get_report():
 def update_report():
     day = _day()
     report = storage.get_or_create(day)
-    report["title"] = (request.json or {}).get("title", report["title"])
+    body = request.json or {}
+    report["title"] = body.get("title", report["title"])
+    report["period"] = str(body.get("period", report.get("period", ""))).strip()
     storage.save(report)
     return jsonify(ok=True)
 
@@ -151,6 +153,8 @@ def update_slide(sid):
         s["raw_text"] = body["raw_text"]
     if "bullets" in body:
         s["bullets"] = [b for b in body["bullets"] if b.strip()]
+    if "headline" in body:
+        s["headline"] = str(body["headline"]).strip()
     if "history" in body:
         h = body["history"] or {}
         mode = h.get("mode") if h.get("mode") in {"off", "latest", "range"} else "latest"
@@ -269,9 +273,11 @@ def chat(sid):
         s["chat"].append({"role": "user", "content": message, "raw": None})
     s["chat"].append({"role": "assistant", "content": reply, "raw": result["raw"]})
     s["bullets"] = result["bullets"]
+    if result["headline"]:
+        s["headline"] = result["headline"]
     s["accepted"] = False  # content changed; user must re-confirm
     storage.save(report)
-    return jsonify(reply=reply, bullets=s["bullets"], chart=s["chart"],
+    return jsonify(reply=reply, headline=s["headline"], bullets=s["bullets"], chart=s["chart"],
                    chart_suggestion=s["chart_suggestion"], chart_decision=s["chart_decision"])
 
 
@@ -280,7 +286,7 @@ def clear_responses(sid):
     """Wipe everything Claude produced for this slide; keep what the user entered."""
     report = storage.get_or_create(_day())
     _, s = _slide(report, sid)
-    s.update(chat=[], bullets=[], accepted=False, chart=None, chart_decision=None, chart_suggestion="")
+    s.update(chat=[], bullets=[], headline="", accepted=False, chart=None, chart_decision=None, chart_suggestion="")
     storage.save(report)
     return jsonify(ok=True)
 

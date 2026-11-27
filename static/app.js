@@ -32,6 +32,9 @@ const totalPanels = () => report.slides.length + 1; // + final page
   const rt = $("#reportTitle");
   rt.value = report.title;
   rt.addEventListener("input", debounce(() => j("/api/report", { method: "PUT", json: { title: rt.value } })));
+  const rp = $("#reportPeriod");
+  rp.value = report.period || "";
+  rp.addEventListener("input", debounce(() => j("/api/report", { method: "PUT", json: { period: rp.value } })));
   render();
   go(0, false);
 })();
@@ -148,7 +151,7 @@ function buildSlide(s, index) {
     try {
       const r = await j(`/api/slides/${s.id}/chat`, { method: "POST", json: { message } });
       addBubble(chat, "assistant", r.reply);
-      Object.assign(s, { bullets: r.bullets, accepted: false, chart: r.chart,
+      Object.assign(s, { bullets: r.bullets, headline: r.headline, accepted: false, chart: r.chart,
                          chart_suggestion: r.chart_suggestion, chart_decision: r.chart_decision });
       paintBullets(el, s); paintChart(el, s); renderDots(); setStatus("");
     } catch (err) { addBubble(chat, "error", err.message); setStatus("", false); }
@@ -166,7 +169,7 @@ function buildSlide(s, index) {
     if (!confirm(`${what}Clear Claude's chat, draft points and chart for this slide? Your data, images and title are kept.`)) return;
     try {
       await api(`/api/slides/${s.id}/clear`, { method: "POST" });
-      Object.assign(s, { chat: [], bullets: [], accepted: false, chart: null, chart_decision: null, chart_suggestion: "" });
+      Object.assign(s, { chat: [], bullets: [], headline: "", accepted: false, chart: null, chart_decision: null, chart_suggestion: "" });
       chat.innerHTML = "";
       paintBullets(el, s); paintChart(el, s); renderDots(); setStatus("Responses cleared");
     } catch (err) { setStatus(err.message, true); }
@@ -219,6 +222,13 @@ function addBubble(chat, role, text) {
 }
 
 function paintBullets(el, s) {
+  const hl = $(".headline", el);
+  hl.value = s.headline || "";
+  hl.oninput = () => {
+    s.headline = hl.value; s.accepted = false; markAccept(el, s);
+    clearTimeout(hl._t);
+    hl._t = setTimeout(() => j(`/api/slides/${s.id}`, { method: "PUT", json: { headline: s.headline } }).catch(() => {}), 600);
+  };
   const ul = $(".bullets", el); ul.innerHTML = "";
   s.bullets.forEach((b, i) => {
     const li = document.createElement("li");
@@ -247,7 +257,8 @@ function paintPreview(el, s) {
   const badge = $(".pv-badge", el);
   badge.textContent = s.accepted ? "✓ Accepted — will be in the deck" : "Draft — accept this slide to include it";
   badge.classList.toggle("ok", s.accepted);
-  $(".pv-title", el).textContent = s.title || "Untitled slide";
+  $(".pv-kicker", el).textContent = s.title || "";
+  $(".pv-title", el).textContent = s.headline || s.title || "Untitled slide";
   const ul = $(".pv-bullets", el); ul.innerHTML = "";
   s.bullets.forEach(b => { const li = document.createElement("li"); li.textContent = b; ul.appendChild(li); });
   const chartBox = $(".pv-chart", el); chartBox.hidden = !s.chart;

@@ -42,6 +42,10 @@ YYYY-MM-DD, or item names); each series has `name` and `values` with exactly one
 15 categories and 6 series; a pie has one series. When the slide already has a chart, return the COMPLETE \
 current chart (with any change the user asked for), not a delta.
 
+Headline: `headline` is ONE sentence (at most 70 characters) stating the slide's main takeaway with its key \
+number, e.g. "83 of 86 incidents resolved; 3 P2s routed out". It must follow from the data. If the user already \
+edited the headline (see "Current headline"), keep their wording unless they ask you to change it.
+
 Always respond with JSON. `bullets` is the COMPLETE current list of slide bullets (apply any change the user \
 asked for; never return only a delta). `reply` is a short message to the user (1-3 sentences) summarising what \
 you did or asking your question. When you produce a first draft or a revision, end the reply by asking whether \
@@ -72,11 +76,12 @@ SCHEMA = {
     "type": "object",
     "properties": {
         "reply": {"type": "string"},
+        "headline": {"type": "string"},
         "bullets": {"type": "array", "items": {"type": "string"}},
         "chart_suggestion": {"type": "string"},
         "chart": {"anyOf": [{"type": "null"}, CHART_SCHEMA]},
     },
-    "required": ["reply", "bullets", "chart_suggestion", "chart"],
+    "required": ["reply", "headline", "bullets", "chart_suggestion", "chart"],
     "additionalProperties": False,
 }
 
@@ -90,7 +95,7 @@ GATEWAY = bool(os.environ.get("ANTHROPIC_BASE_URL"))
 
 JSON_SUFFIX = (
     "\n\nRespond with ONLY a JSON object, no markdown fences, in exactly this shape: "
-    '{"reply": "<short message>", "bullets": ["<bullet>", ...], "chart_suggestion": "<sentence or empty string>", '
+    '{"reply": "<short message>", "headline": "<one sentence, max 70 chars>", "bullets": ["<bullet>", ...], "chart_suggestion": "<sentence or empty string>", '
     '"chart": null or {"type": "bar|line|pie", "title": "...", "y_label": "...", "categories": ["..."], '
     '"series": [{"name": "...", "values": [1, 2]}]}}'
 )
@@ -138,6 +143,7 @@ def _context_message(report: dict, index: int, slide: dict) -> dict:
         f"Today's date: {report['date']}",
         f"Slide {index + 1} title: {slide['title'] or '(untitled)'}",
         f"Chart preference: {decision}",
+        f"Current headline: {slide.get('headline') or '(none yet)'}",
         "",
         "Raw data entered by the user (today):",
         slide["raw_text"].strip() or "(none)",
@@ -208,9 +214,10 @@ def chat(report: dict, index: int, slide: dict, user_message: str | None) -> dic
     except (json.JSONDecodeError, KeyError, TypeError):
         raise RuntimeError("Claude returned an unreadable response; please try again.")
     suggestion = str(data.get("chart_suggestion") or "")
+    headline = str(data.get("headline") or "").strip()
     chart = data.get("chart")
     return {
-        "reply": reply, "bullets": bullets, "chart_suggestion": suggestion, "chart": chart,
-        "raw": json.dumps({"reply": reply, "bullets": bullets, "chart_suggestion": suggestion, "chart": chart},
-                          ensure_ascii=False),
+        "reply": reply, "headline": headline, "bullets": bullets, "chart_suggestion": suggestion, "chart": chart,
+        "raw": json.dumps({"reply": reply, "headline": headline, "bullets": bullets,
+                           "chart_suggestion": suggestion, "chart": chart}, ensure_ascii=False),
     }
