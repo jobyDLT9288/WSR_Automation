@@ -30,7 +30,10 @@ for d, done in (("2020-01-01", 1), ("2020-01-08", 2), ("2020-01-15", 4)):
 sent, script = [], []
 def fake_create(**kw):
     sent.append(kw)
-    return NS(stop_reason="end_turn", content=[NS(type="text", text=json.dumps(script.pop(0)))])
+    item = script.pop(0)
+    if isinstance(item, Exception):  # simulate a failing Claude call
+        raise item
+    return NS(stop_reason="end_turn", content=[NS(type="text", text=json.dumps(item))])
 cs._client = NS(messages=NS(create=fake_create), beta=NS(messages=NS(create=fake_create)))
 
 c = app.app.test_client()
@@ -165,4 +168,228 @@ if deck_tpl:
     print("designed deck ok:", len(sl2), "slides, period replaced, chrome copied, charts/images placed")
 else:
     print("designed deck test skipped (no WTA_* template)")
+# 9) style reference: upload -> Claude reads it -> validated spec stored; failure keeps the image; overrides; delete
+def png():
+    b = io.BytesIO(); Image.new("RGB", (320, 180), "navy").save(b, "PNG"); b.seek(0); return b
+claude_style = {"layout": "visual_left_text_right", "background": "#0B1F3A", "title_color": "FFFFFF", "accent_color": "f28c28",
+                "text_color": "E8EEF7", "palette": ["f28c28", "4FC3F7", "bad", "81C784"], "title_align": "center",
+                "title_size": "large", "bullet_style": "cards", "uppercase_label": False, "notes": "Dark navy, centred title, cards."}
+script.append(claude_style)
+r = c.post(f"/api/slides/{sid}/style-ref", data={"file": (png(), "ref.png")}, content_type="multipart/form-data").get_json()
+spec = r["style_ref"]["spec"]
+assert r["error"] is None and spec["background"] == "0B1F3A" and spec["accent_color"] == "F28C28", spec
+assert spec["palette"] == ["F28C28", "4FC3F7", "81C784"], "invalid palette colour dropped, valid ones normalised"
+assert any(b["type"] == "image" for b in sent[-1]["messages"][0]["content"]), "reference image must be sent to Claude"
+assert (storage.image_dir(today) / r["style_ref"]["file"]).exists()
+print("style analysed:", spec["layout"], spec["bullet_style"], spec["background"])
+
+c.put(f"/api/slides/{sid}", json={"style_spec": {"layout": "text_only", "bullet_style": "numbers", "background": "zzzzzz"}})
+spec = c.get("/api/report").get_json()["report"]["slides"][0]["style_ref"]["spec"]
+assert spec["layout"] == "text_only" and spec["bullet_style"] == "numbers" and spec["background"] == "0B1F3A"
+print("manual layout/bullet override ok; invalid colour ignored")
+
+old_file = c.get("/api/report").get_json()["report"]["slides"][0]["style_ref"]["file"]
+script.append(RuntimeError("Claude returned an unreadable style description; please try again."))
+r = c.post(f"/api/slides/{sid}/style-ref", data={"file": (png(), "ref2.png")}, content_type="multipart/form-data").get_json()
+assert r["style_ref"]["spec"] is None and "unreadable" in r["error"] and r["style_ref"]["file"] != old_file
+assert not (storage.image_dir(today) / old_file).exists() and (storage.image_dir(today) / r["style_ref"]["file"]).exists()
+script.append(claude_style)
+r = c.post(f"/api/slides/{sid}/style-ref/analyze").get_json()
+assert r["error"] is None and r["style_ref"]["spec"]["layout"] == "visual_left_text_right"
+print("failed analysis keeps image, retry works, old image replaced")
+
+# build with every layout x bullet style, in a designed deck and in a normal layout template
+from pptx.util import Emu as _E  # noqa: E402
+day = "2099-01-01"
+Image.new("RGB", (600, 400), "teal").save(storage.image_dir(day) / "p.png")
+chart2 = {"type": "bar", "title": "Tickets by state", "y_label": "n", "categories": ["Open", "Held", "Done"],
+          "series": [{"name": "Now", "values": [3, 2, 8]}, {"name": "Before", "values": [4, 3, 6]}]}
+def styled(layout, bullets, with_chart, with_img):
+    s = storage.new_slide()
+    s.update(title="Styled", headline="Eight tickets closed, three still open",
+             bullets=["First point about progress", "Second point with a number: 8 closed", "Third: 3 open items remain",
+                      "Fourth point that is a little longer so it wraps onto a second line in narrow columns"],
+             chart=chart2 if with_chart else None, images=[{"file": "p.png", "description": ""}] if with_img else [],
+             style_ref={"file": "x.png", "spec": dict(claude_style, layout=layout, bullet_style=bullets)})
+    return s
+combos = [(l, b, vc, vi) for l in style_spec_layouts for b in ("dots", "numbers", "cards", "none")
+          for vc, vi in ((False, False), (True, False), (True, True))] if (style_spec_layouts := list(__import__("style_spec").LAYOUTS)) else []
+for tpl in ("default.pptx", deck_tpl) if deck_tpl else ("default.pptx",):
+    rep = {"date": day, "title": "WSR", "period": "1 – 7 December 2026", "slides": [styled(*cb) for cb in combos]}
+    outp = tmp / f"styled_{tpl}"; outp.write_bytes(pptx_builder.build(tpl, rep).read())
+    p3 = Presentation(outp); slides3 = list(p3.slides)
+    assert len(slides3) == 1 + len(combos), (tpl, len(slides3))
+    for k, s3 in enumerate(slides3[1:]):
+        for shp in s3.shapes:
+            assert shp.width > 0 and shp.height > 0, (tpl, combos[k], shp.name, "zero size")
+            assert shp.left >= 0 and shp.top >= 0 and shp.left + shp.width <= p3.slide_width + 10 and \
+                shp.top + shp.height <= p3.slide_height + 10, (tpl, combos[k], shp.name, "off-slide")
+        assert str(s3.background.fill.fore_color.rgb) == "0B1F3A", (tpl, "background not applied")
+        names = [shp.name for shp in s3.shapes]
+        if combos[k][1] == "cards":
+            assert names.count("Card") >= 4, (tpl, combos[k], names)
+    print(f"styled build ok on {tpl}: {len(combos)} layout/bullet/visual combinations")
+
+# 10) reset: back to one blank slide, title/period kept, old report + images moved to _trash (not deleted)
+c.put("/api/report", json={"title": "My WSR", "period": "1 – 7 Dec 2026"})
+c.put(f"/api/slides/{sid}", json={"title": "To be wiped", "raw_text": "old data"})
+c.post(f"/api/slides/{sid}/images", data={"file": (png(), "keep.png")}, content_type="multipart/form-data")
+imgs_before = list((storage.UPLOAD_DIR / today).glob("*"))
+assert imgs_before
+r = c.post("/api/reset").get_json()["report"]
+assert len(r["slides"]) == 1 and r["slides"][0]["title"] == "" and r["slides"][0]["raw_text"] == "" and r["slides"][0]["id"] != sid
+assert r["title"] == "My WSR" and r["period"] == "1 – 7 Dec 2026"
+saved = [p for p in (storage.DATA_DIR / "_trash").glob(f"{today}_*.json")]
+assert saved and "old data" in saved[0].read_text(encoding="utf-8"), "old report must be backed up"
+moved = list((storage.UPLOAD_DIR / "_trash").glob(f"{today}_*/*"))
+assert len(moved) == len(imgs_before) and not list((storage.UPLOAD_DIR / today).glob("*")), "images moved, not deleted"
+assert not any(p.stem.startswith("_") for p in storage.DATA_DIR.glob("*.json")), "trash must not count as history"
+print("reset ok: blank slide, title/period kept, backup in _trash")
+sid = r["slides"][0]["id"]
+
+assert c.delete(f"/api/slides/{sid}/style-ref").status_code == 200
+assert c.get("/api/report").get_json()["report"]["slides"][0]["style_ref"] is None
+print("style reference removed")
+
+# 11) template mode: analyse a template, upload data, fill (stubbed Claude), review/edit, generate in place
+import shutil  # noqa: E402
+import tpl_engine, data_profile  # noqa: E402
+if deck_tpl:
+    # work on a COPY of the template folder so no analysis file lands in the real ppt_templates/
+    real_dir = pptx_builder.TEMPLATE_DIR
+    pptx_builder.TEMPLATE_DIR = tmp / "tpl_lib"; pptx_builder.TEMPLATE_DIR.mkdir()
+    shutil.copy(real_dir / deck_tpl, pptx_builder.TEMPLATE_DIR / deck_tpl)
+    T = deck_tpl
+    tpath = pptx_builder.TEMPLATE_DIR / T
+
+    # upload: bad file, good file, duplicate
+    assert c.post("/api/templates", data={"file": (io.BytesIO(b"nope"), "bad.pptx")}, content_type="multipart/form-data").status_code == 400
+    assert c.post("/api/templates", data={"file": (io.BytesIO(b"x"), "bad.txt")}, content_type="multipart/form-data").status_code == 400
+    mini = io.BytesIO(); Presentation().save(mini)
+    assert c.post("/api/templates", data={"file": (io.BytesIO(mini.getvalue()), "mini.pptx")}, content_type="multipart/form-data").status_code == 200
+    assert c.post("/api/templates", data={"file": (io.BytesIO(mini.getvalue()), "mini.pptx")}, content_type="multipart/form-data").status_code == 409
+    assert {t["name"] for t in c.get("/api/templates").get_json()["templates"]} == {T, "mini.pptx"}
+
+    inv0 = tpl_engine.inventory(Presentation(tpath)); els0 = tpl_engine.element_map(inv0)
+    def by_name(slide, name):
+        return next(e for e in inv0[slide - 1]["elements"] if e["name"] == name)
+    kpi, callout, footer = by_name(2, "KPI 1"), by_name(2, "Callout SLA"), by_name(2, "Footer")
+    chart_el = next(e for e in inv0[1]["elements"] if e["kind"] == "chart")
+    table_el = next(e for e in inv0[3]["elements"] if e["kind"] == "table")
+    miss_el = next(e for e in inv0[8]["elements"] if e["kind"] == "text")
+
+    # analysis: Claude's breakdown is stored next to the template and flagged stale if the file changes
+    analysis = {"deck_summary": "Weekly ops report.", "slides": [
+        {"slide": n, "topic": f"Topic {n}", "summary": "s", "static_elements": ["Kroger footer"],
+         "data_points": [{"label": "Incidents received", "kind": "kpi", "element_ids": [kpi["id"]], "example": "86", "data_needed": "count"}]}
+        for n in range(1, len(inv0) + 1)]}
+    script.append(analysis)
+    r = c.post(f"/api/templates/{T}/analyze").get_json()
+    assert r["status"] == "ready" and len(r["analysis"]["slides"]) == len(inv0)
+    assert kpi["id"] in json.dumps(sent[-1]["messages"][0]["content"]), "element ids must be sent so Claude can reference them"
+    assert next(t for t in c.get("/api/templates").get_json()["templates"] if t["name"] == T)["analysis"] == "ready"
+    script.append(RuntimeError("Claude returned an unreadable breakdown of the template; please try again."))
+    r2 = c.post(f"/api/templates/{T}/analyze"); assert r2.status_code == 502 and "unreadable" in r2.get_json()["error"]
+    assert c.get(f"/api/templates/{T}/analysis").get_json()["status"] == "ready", "a failed re-analysis must not wipe the good one"
+    print("template upload ok (bad/duplicate rejected); analysis stored")
+
+    # run: template + data file (exact statistics are computed in code, not by Claude)
+    assert c.put("/api/template-run", json={"template": T, "period": "23 – 29 November 2026", "notes": "WTA = Web Tech Admin"}).status_code == 200
+    wbk = openpyxl.Workbook(); w = wbk.active; w.title = "Incidents"
+    w.append(["Number", "Priority", "State", "Opened"])
+    for i, (p_, s_) in enumerate([("2 - High", "Resolved"), ("2 - High", "Resolved"), ("3 - Moderate", "On Hold"), ("4 - Low", "Closed")]):
+        w.append([f"INC{i:03d}", p_, s_, f"2026-11-2{3 + i}"])
+    xb = io.BytesIO(); wbk.save(xb)
+    stats = data_profile.profile("inc.xlsx", xb.getvalue())
+    assert "4 data rows" in stats and "2 - High: 2" in stats and "dates from 2026-11-23 to 2026-11-26" in stats, stats
+    v = c.post("/api/template-run/files", data={"files": (io.BytesIO(xb.getvalue()), "inc.xlsx")}, content_type="multipart/form-data").get_json()
+    assert v["files"][0]["name"] == "inc.xlsx" and v["files"][0]["chars"] > 20 and not v["has_plan"]
+    print("data upload ok; exact stats:", stats.splitlines()[1][:70])
+
+    # fill: valid + malformed + wrong-kind updates, one not_found
+    new_cats = ["Nov-23", "Nov-24", "Nov-25", "Nov-26", "Nov-27", "Nov-28", "Nov-29"]
+    fill = {"text_updates": [
+                {"id": kpi["id"], "paragraphs": [["90"], ["Incidents received"]]},
+                {"id": callout["id"], "paragraphs": [["No SLA breaches this period: ", "WTA met every SLA, 23–29 November."]]},
+                {"id": footer["id"], "paragraphs": [["Kroger  |  WTA Weekly Status Report  |  23 – 29 November 2026"]]},
+                {"id": "s2:99999", "paragraphs": [["ghost"]]},           # no such shape
+                {"id": chart_el["id"], "paragraphs": [["wrong kind"]]}],  # chart id used as text
+            "chart_updates": [{"id": chart_el["id"], "categories": new_cats, "series": [
+                # the first series name is sent blank on purpose: the template's legend name must be kept
+                {"name": "" if k == 0 else s["name"], "values": [float(i + k) for i in range(7)]} for k, s in enumerate(chart_el["series"])]},
+                {"id": chart_el["id"] + "x", "categories": ["a"], "series": [{"name": "s", "values": [1, 2]}]}],  # bad id
+            "table_updates": [{"id": table_el["id"], "rows": [["Same day (0)", "No tickets."], ["1-3 days", "INC1"], ["4-7 days", "INC2"],
+                                                              ["8-14 days", "INC3"], ["15+ days", "INC4"]]}],
+            "not_found": [{"id": miss_el["id"], "what": "No vulnerability data in the file."}],
+            "summary": "Refreshed slides 2 and 4."}
+    script.append(fill)
+    v = c.post("/api/template-run/fill").get_json()
+    assert v["has_plan"] and v["summary"].startswith("Refreshed")
+    sent_text = json.dumps(sent[-1]["messages"][0]["content"], ensure_ascii=False)
+    assert "2 - High: 2" in sent_text and "Exact statistics" in sent_text and "WTA = Web Tech Admin" in sent_text and "23 – 29 November 2026" in sent_text
+    assert any("2 update(s)" in wmsg or "ignored" in wmsg for wmsg in v["warnings"]), v["warnings"]
+    rv = {s["slide"]: s for s in v["review"]}
+    assert {i["id"] for i in rv[2]["items"] if i["state"] == "changed"} == {kpi["id"], callout["id"], footer["id"], chart_el["id"]}
+    assert any(i["state"] == "not_found" and i["id"] == miss_el["id"] for i in rv[9]["items"])
+    assert rv[1]["items"] == [] and rv[2]["topic"] == "Topic 2"
+    print("fill ok: review has old/new per element; malformed updates ignored; not_found flagged")
+
+    # user edits: change a value, revert one, reject an invalid one
+    e = c.put("/api/template-run/plan", json={"id": kpi["id"], "kind": "text", "value": [["91"], ["Incidents received"]]})
+    assert e.status_code == 200
+    assert c.put("/api/template-run/plan", json={"id": kpi["id"], "kind": "text", "value": "not a list"}).status_code == 400
+    assert c.put("/api/template-run/plan", json={"id": footer["id"], "kind": "text", "value": None}).status_code == 200
+    # typing a value for a not-found item resolves it
+    assert c.put("/api/template-run/plan", json={"id": miss_el["id"], "kind": "text", "value": [["typed by user"]]}).status_code == 200
+    v = c.get("/api/template-run").get_json()
+    assert not any(i["state"] == "not_found" for s in v["review"] for i in s["items"])
+    print("review edits ok")
+
+    # generate: only the plan changed; everything else in the template is byte-for-byte the same content
+    g = c.post("/api/template-run/generate")
+    assert g.status_code == 200 and "refreshed" in g.headers["Content-Disposition"]
+    outp = tmp / "refreshed.pptx"; outp.write_bytes(g.data)
+    after = tpl_engine.inventory(Presentation(outp)); els1 = tpl_engine.element_map(after)
+    assert els1[kpi["id"]]["paragraphs"] == [["91"], ["Incidents received"]]
+    assert els1[callout["id"]]["paragraphs"][0][1] == "WTA met every SLA, 23–29 November."
+    assert els1[footer["id"]]["paragraphs"] == els0[footer["id"]]["paragraphs"], "reverted element keeps the template's value"
+    assert els1[chart_el["id"]]["categories"] == new_cats
+    assert els1[miss_el["id"]]["paragraphs"] == [["typed by user"]]
+    changed = {kpi["id"], callout["id"], chart_el["id"], table_el["id"], miss_el["id"]}
+    for el_id, el in els0.items():
+        if el_id not in changed:
+            assert els1[el_id] == el, f"{el_id} ({el['name']}) changed but was not in the plan"
+    # formatting survives: same runs, same fonts/colours/sizes, same geometry, same chart styling
+    p0, p1 = Presentation(tpath), Presentation(outp)
+    def run_fmt(shape):
+        return [[(r.font.size, r.font.bold, str(r.font.color.rgb) if r.font.color and r.font.color.type is not None and r.font.color.rgb is not None else None)
+                 for r in para.runs] for para in shape.text_frame.paragraphs]
+    def shapes_by_id(prs, n):
+        return {sh.shape_id: sh for sh in tpl_engine._walk(prs.slides[n - 1].shapes)}
+    for el_id in (kpi["id"], callout["id"], miss_el["id"]):
+        n, sid = int(el_id[1:].split(":")[0]), int(el_id.split(":")[1])
+        a, b = shapes_by_id(p0, n)[sid], shapes_by_id(p1, n)[sid]
+        assert run_fmt(a) == run_fmt(b), (el_id, "text formatting changed")
+        assert (a.left, a.top, a.width, a.height) == (b.left, b.top, b.width, b.height)
+    n, sid = int(chart_el["id"][1:].split(":")[0]), int(chart_el["id"].split(":")[1])
+    c0, c1 = shapes_by_id(p0, n)[sid].chart, shapes_by_id(p1, n)[sid].chart
+    fills = lambda ch: [str(se.format.fill.fore_color.rgb) if se.format.fill.type is not None else None for se in ch.plots[0].series]
+    assert fills(c0) == fills(c1) and c0.chart_type == c1.chart_type, "chart styling must survive replace_data"
+    tn, ts = int(table_el["id"][1:].split(":")[0]), int(table_el["id"].split(":")[1])
+    t1 = shapes_by_id(p1, tn)[ts]
+    rows_after, cap = len(t1.table.rows), table_el["max_rows"]
+    assert cap >= len(table_el["rows"]) and "max_rows" in json.dumps(inv0), "Claude is told how many rows fit"
+    assert rows_after == min(5, cap), (rows_after, cap)
+    assert tpl_engine.table_capacity(p1.slides[tn - 1], t1, p1.slide_height) >= rows_after, "table must not cover shapes below it"
+    if cap < 5:
+        assert any("fit" in w for w in v["warnings"]), "truncation must be reported to the user"
+    names0 = [s["name"] for s in els0[chart_el["id"]]["series"]]
+    assert all(names0), "template legend names must be readable (they are stored as literal text)"
+    assert [s["name"] for s in els1[chart_el["id"]]["series"]] == names0, "blank series name must fall back to the template's"
+    print(f"generate ok: only planned elements changed; formatting, geometry and chart styling intact "
+          f"(table rows {len(table_el['rows'])}->{rows_after}, capacity {cap}; legend names kept: {names0})")
+    pptx_builder.TEMPLATE_DIR = real_dir
+else:
+    print("template mode test skipped (no WTA_* template)")
+
 print("ALL OK")

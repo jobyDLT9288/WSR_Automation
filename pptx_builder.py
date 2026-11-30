@@ -7,6 +7,10 @@ Two kinds of template are supported:
                        (no placeholders). We keep its cover slide, copy the header/footer shapes
                        (Kicker, Title, Footer rule, Footer, Page number) from one of its content slides
                        onto every new slide, and put our content in the space between them.
+
+A slide that has a *style reference* (an image Claude has read, see style_spec.py) is composed in that style
+instead: its layout, colours, bullet style and title alignment replace the template's defaults for that slide.
+The template's footer, page number and logo/branding shapes are kept.
 """
 import copy
 import io
@@ -19,11 +23,13 @@ from pptx import Presentation
 from pptx.chart.data import CategoryChartData
 from pptx.dml.color import RGBColor
 from pptx.enum.chart import XL_CHART_TYPE, XL_LEGEND_POSITION
-from pptx.enum.text import MSO_ANCHOR
+from pptx.enum.shapes import MSO_SHAPE
+from pptx.enum.text import MSO_ANCHOR, PP_ALIGN
 from pptx.oxml.ns import qn
 from pptx.util import Emu, Pt
 
 import storage
+import style_spec
 
 TEMPLATE_DIR = Path(__file__).parent / "ppt_templates"
 TEMPLATE_DIR.mkdir(exist_ok=True)
@@ -95,6 +101,49 @@ def _period_text(report: dict) -> str:
     return (report.get("period") or "").strip() or _long_date(report["date"])
 
 
+def _rgb(hex6: str) -> RGBColor:
+    return RGBColor.from_string(hex6)
+
+
+def _mix(base_hex: str, other_hex: str, amount: float) -> RGBColor:
+    """base + (other - base) * amount, per channel. Card fills are the slide background nudged towards the
+    accent colour, so the style's text colour keeps its contrast on both light and dark slides."""
+    b = [int(base_hex[i : i + 2], 16) for i in (0, 2, 4)]
+    o = [int(other_hex[i : i + 2], 16) for i in (0, 2, 4)]
+    return RGBColor(*(int(x + (y - x) * amount) for x, y in zip(b, o)))
+
+
+def _slide_style(sd: dict):
+    """The validated style for a slide that has an analysed reference image, else None."""
+    spec = (sd.get("style_ref") or {}).get("spec")
+    return style_spec.validate(spec) if spec else None
+
+
+def _color_runs(shape, color: RGBColor):
+    for p in shape.text_frame.paragraphs:
+        for r in p.runs:
+            r.font.color.rgb = color
+
+
+def _align(shape, align: str):
+    for p in shape.text_frame.paragraphs:
+        p.alignment = PP_ALIGN.CENTER if align == "center" else PP_ALIGN.LEFT
+
+
+def _title_pt(size: str, headline: str) -> int:
+    """Font size for the headline: the style's size, shrunk so it still fits on one line."""
+    base = {"small": 18, "medium": 22, "large": 26}[size]
+    n = len(headline)
+    allowed = 26 if n <= 52 else 22 if n <= 68 else 18 if n <= 82 else 16
+    return min(base, allowed)
+
+
+def _set_background(slide, hex6: str):
+    fill = slide.background.fill
+    fill.solid()
+    fill.fore_color.rgb = _rgb(hex6)
+
+
 def build(template_name: str, report: dict) -> io.BytesIO:
     path = TEMPLATE_DIR / Path(template_name).name  # strip any directory parts
     if not path.exists():
@@ -144,11 +193,29 @@ def _build_with_layouts(prs, report):
         if not slide_data["bullets"]:
             continue
         s = prs.slides.add_slide(content_layout)
+        headline = (slide_data.get("headline") or "").strip()
+        style = _slide_style(slide_data)
+        # with a style reference the slide shows the headline when there is one (it is the designed title)
+        title_text = (headline if style and headline else slide_data["title"]) or "Update"
         if s.shapes.title is not None:
-            s.shapes.title.text = slide_data["title"] or "Update"
+            s.shapes.title.text = title_text
         body = _body_placeholder(s)
         images = slide_data["images"]
         chart = slide_data.get("chart")
+
+        if style:
+            # remember where the template wants the body, then replace the placeholder with our own layout
+            if body is not None:
+                area = (body.left, body.top, body.width, body.height or int(sh * 0.65))
+                body._element.getparent().remove(body._element)
+            else:
+                area = (int(sw * 0.07), int(sh * 0.28), int(sw * 0.86), int(sh * 0.62))
+            _set_background(s, style["background"])
+            if s.shapes.title is not None:
+                _color_runs(s.shapes.title, _rgb(style["title_color"]))
+                _align(s.shapes.title, style["title_align"])
+            _compose(s, report["date"], slide_data, area, style)
+            continue
 
         if body is not None:
             # A placeholder inherits its position from the layout. Setting only `width` makes python-pptx
@@ -228,7 +295,13 @@ def _fit_size(bullets, width_emu, height_emu) -> int:
     return 10
 
 
-def _add_bullets(slide, bullets, left, top, width, height, color):
+_BULLET_SUCCESSORS = ("a:buSzTx", "a:buSzPct", "a:buSzPts", "a:buFontTx", "a:buFont", "a:buNone",
+                      "a:buAutoNum", "a:buChar", "a:buBlip", "a:tabLst", "a:defRPr", "a:extLst")
+
+
+def _add_bullets(slide, bullets, left, top, width, height, color, bullet_style="dots", accent=None, background="FFFFFF"):
+    if bullet_style == "cards":
+        return _add_cards(slide, bullets, left, top, width, height, color, accent, background)
     box = slide.shapes.add_textbox(left, top, width, height)
     box.name = "Key points"
     tf = box.text_frame
@@ -245,10 +318,102 @@ def _add_bullets(slide, bullets, left, top, width, height, color):
             run.font.color.rgb = color
         p.space_after = Pt(8)
         pPr = p._p.get_or_add_pPr()
-        pPr.set("marL", "228600")
-        pPr.set("indent", "-228600")
-        # schema order matters: the bullet element must come before tabLst/defRPr/extLst or PowerPoint drops it
-        pPr.insert_element_before(pPr.makeelement(qn("a:buChar"), {"char": "•"}), "a:tabLst", "a:defRPr", "a:extLst")
+        if bullet_style == "none":
+            pPr.set("marL", "0")
+            pPr.set("indent", "0")
+            pPr.insert_element_before(pPr.makeelement(qn("a:buNone"), {}), "a:tabLst", "a:defRPr", "a:extLst")
+            continue
+        pPr.set("marL", "285750" if bullet_style == "numbers" else "228600")
+        pPr.set("indent", "-285750" if bullet_style == "numbers" else "-228600")
+        # schema order matters: colour, then the bullet itself, before tabLst/defRPr/extLst, or PowerPoint drops it
+        if accent is not None:
+            buClr = pPr.makeelement(qn("a:buClr"), {})
+            buClr.append(buClr.makeelement(qn("a:srgbClr"), {"val": str(accent)}))
+            pPr.insert_element_before(buClr, *_BULLET_SUCCESSORS)
+        if bullet_style == "numbers":
+            bu = pPr.makeelement(qn("a:buAutoNum"), {"type": "arabicPeriod"})
+        else:
+            bu = pPr.makeelement(qn("a:buChar"), {"char": "•"})
+        pPr.insert_element_before(bu, "a:tabLst", "a:defRPr", "a:extLst")
+
+
+def _add_cards(slide, bullets, left, top, width, height, color, accent, background="FFFFFF"):
+    """Each point in its own card (background nudged towards the accent) with an accent edge."""
+    accent_hex = str(accent) if accent is not None else "2C6E7E"
+    gap = int(0.08 * IN)
+    card_h = min(int(0.95 * IN), (height - gap * (len(bullets) - 1)) // len(bullets))
+    y = top
+    for b in bullets:
+        card = slide.shapes.add_shape(MSO_SHAPE.RECTANGLE, left, y, width, card_h)
+        card.name = "Card"
+        card.fill.solid()
+        card.fill.fore_color.rgb = _mix(background, accent_hex, 0.16)
+        card.line.fill.background()
+        card.shadow.inherit = False
+        bar = slide.shapes.add_shape(MSO_SHAPE.RECTANGLE, left, y, int(0.06 * IN), card_h)
+        bar.name = "Card edge"
+        bar.fill.solid()
+        bar.fill.fore_color.rgb = _rgb(accent_hex)
+        bar.line.fill.background()
+        bar.shadow.inherit = False
+        tf = card.text_frame
+        tf.word_wrap = True
+        tf.margin_left, tf.margin_right = int(0.2 * IN), int(0.1 * IN)
+        tf.margin_top = tf.margin_bottom = int(0.03 * IN)
+        tf.vertical_anchor = MSO_ANCHOR.MIDDLE
+        p = tf.paragraphs[0]
+        p.alignment = PP_ALIGN.LEFT
+        run = p.add_run()
+        run.text = b
+        run.font.size = Pt(min(14, _fit_size([b], width - int(0.2 * IN), card_h)))
+        if color is not None:
+            run.font.color.rgb = color
+        y += card_h + gap
+
+
+def _compose(slide, day, sd, area, style):
+    """Lay out one slide's bullets and chart/images inside `area` following the reference style."""
+    left, top, w, h = area
+    bullets, chart, images = sd["bullets"], sd.get("chart"), sd["images"]
+    visuals = bool(chart or images)
+    layout = style["layout"]
+    if not visuals:
+        layout = "two_column_text" if layout == "two_column_text" else "text_only"
+    elif layout in ("text_only", "two_column_text"):
+        layout = "text_left_visual_right"
+
+    text_color, accent = _rgb(style["text_color"]), _rgb(style["accent_color"])
+    palette = [_rgb(c) for c in style["palette"]]
+    bs, bg = style["bullet_style"], style["background"]
+    gap = int(0.3 * IN)
+    text_box = vis_box = None
+    horizontal = False
+
+    if layout == "text_left_visual_right":
+        tw = int(w * 0.46)
+        text_box, vis_box = (left, top, tw, h), (left + tw + gap, top, w - tw - gap, h)
+    elif layout == "visual_left_text_right":
+        vw = int(w * 0.54)
+        vis_box, text_box = (left, top, vw, h), (left + vw + gap, top, w - vw - gap, h)
+    elif layout == "text_top_visual_bottom":
+        th = int(h * 0.42)
+        text_box, vis_box = (left, top, w, th), (left, top + th + gap // 2, w, h - th - gap // 2)
+        horizontal = True
+    elif layout == "two_column_text":
+        cw = (w - gap) // 2
+        half = (len(bullets) + 1) // 2
+        _add_bullets(slide, bullets[:half], left, top, cw, h, text_color, bs, accent, bg)
+        if bullets[half:]:
+            _add_bullets(slide, bullets[half:], left + cw + gap, top, cw, h, text_color, bs, accent, bg)
+    else:  # text_only
+        text_box = (left, top, w, h)
+
+    if text_box:
+        _add_bullets(slide, bullets, *text_box, text_color, bs, accent, bg)
+    if vis_box:
+        x, y, bw, bh = vis_box
+        _place_stack(slide, day, chart, images, x, y, bw, bh, gap=int(0.1 * IN), palette=palette,
+                     label_color=accent, caption=True, horizontal=horizontal, text_color=text_color)
 
 
 def _build_designed_deck(prs, report):
@@ -295,21 +460,38 @@ def _build_designed_deck(prs, report):
     for sd in report["slides"]:
         if not sd["bullets"]:
             continue
+        style = _slide_style(sd)
         s = prs.slides.add_slide(layout)
         for el in chrome:
             s.shapes._spTree.insert_element_before(copy.deepcopy(el), "p:extLst")
         sh = _by_name(s)
-        _set_text(sh["Kicker"], (sd["title"] or "Update").upper())
+        kicker = (sd["title"] or "Update")
+        if not style or style["uppercase_label"]:
+            kicker = kicker.upper()
+        _set_text(sh["Kicker"], kicker)
         headline = (sd.get("headline") or sd["title"] or "Update").strip()
         _set_text(sh["Title"], headline)
-        if len(headline) > 68:  # the template's headline box is one line at 22pt
-            for r in sh["Title"].text_frame.paragraphs[0].runs:
-                r.font.size = Pt(18 if len(headline) <= 82 else 16)
         _set_text(sh["Footer"], footer_text)
         _set_text(sh["Page number"], str(page))
         page += 1
 
         chart, images = sd.get("chart"), sd["images"]
+        if style:
+            _set_background(s, style["background"])
+            _color_runs(sh["Kicker"], _rgb(style["accent_color"]))
+            _color_runs(sh["Title"], _rgb(style["title_color"]))
+            _color_runs(sh["Footer"], _rgb(style["text_color"]))
+            _color_runs(sh["Page number"], _rgb(style["text_color"]))
+            _align(sh["Kicker"], style["title_align"])
+            _align(sh["Title"], style["title_align"])
+            for r in sh["Title"].text_frame.paragraphs[0].runs:
+                r.font.size = Pt(_title_pt(style["title_size"], headline))
+            _compose(s, report["date"], sd, (area_left, area_top, area_w, area_h), style)
+            continue
+
+        if len(headline) > 68:  # the template's headline box is one line at 22pt
+            for r in sh["Title"].text_frame.paragraphs[0].runs:
+                r.font.size = Pt(18 if len(headline) <= 82 else 16)
         if chart or images:
             gap = int(0.3 * IN)
             bw = int(area_w * 0.46)
@@ -325,12 +507,14 @@ def _build_designed_deck(prs, report):
 _CHART_TYPES = {"bar": XL_CHART_TYPE.COLUMN_CLUSTERED, "line": XL_CHART_TYPE.LINE_MARKERS, "pie": XL_CHART_TYPE.PIE}
 
 
-def _add_chart(slide, spec, x, y, w, h, palette=None, show_title=True):
+def _add_chart(slide, spec, x, y, w, h, palette=None, show_title=True, text_color=None):
     data = CategoryChartData()
     data.categories = spec["categories"]
     for s in spec["series"]:
         data.add_series(s["name"], s["values"])
     chart = slide.shapes.add_chart(_CHART_TYPES[spec["type"]], x, y, w, h, data).chart
+    if text_color is not None:
+        chart.font.color.rgb = text_color  # legible on dark backgrounds
     if spec["title"] and show_title:
         chart.has_title = True
         chart.chart_title.text_frame.text = spec["title"]
@@ -383,39 +567,52 @@ def _apply_palette(chart, spec, palette):
 
 
 def _place_stack(slide, day, chart, images, left, top, box_w, total_h, gap, palette=None,
-                 label_color=None, caption=False):
-    """Stack the chart (taller) and the images in a box. With `caption`, the chart title becomes a small
-    caps label above the chart (the style the designed deck uses) instead of a title inside it."""
-    weights = ([1.6] if chart else []) + [1.0] * len(images)
-    usable = total_h - gap * (len(weights) - 1)
-    heights = [int(usable * w / sum(weights)) for w in weights]
+                 label_color=None, caption=False, horizontal=False, text_color=None):
+    """Arrange the chart (larger) and the images inside a box: stacked top-to-bottom, or side by side when
+    `horizontal`. With `caption`, the chart title becomes a small caps label above the chart (the style the
+    designed deck uses) instead of a title inside it."""
+    items = ([("chart", chart)] if chart else []) + [("image", im) for im in images]
+    if not items:
+        return
+    weights = [1.6 if kind == "chart" else 1.0 for kind, _ in items]
+    boxes = []
+    if horizontal:
+        usable = box_w - gap * (len(items) - 1)
+        x = left
+        for wt in weights:
+            bw = int(usable * wt / sum(weights))
+            boxes.append((x, top, bw, total_h))
+            x += bw + gap
+    else:
+        usable = total_h - gap * (len(items) - 1)
+        y = top
+        for wt in weights:
+            bh = int(usable * wt / sum(weights))
+            boxes.append((left, y, box_w, bh))
+            y += bh + gap
 
-    y = top
-    if chart:
-        h = heights[0]
-        use_caption = caption and chart.get("title")
-        if use_caption:
-            label_h = int(0.26 * IN)
-            tb = slide.shapes.add_textbox(left, y, box_w, label_h)
-            tb.name = "Label"
-            tb.text_frame.margin_left = 0
-            tb.text_frame.word_wrap = True
-            run = tb.text_frame.paragraphs[0].add_run()
-            run.text = chart["title"].upper()
-            run.font.size = Pt(11)
-            run.font.bold = True
-            if label_color is not None:
-                run.font.color.rgb = label_color
-            _add_chart(slide, chart, left, y + label_h, box_w, h - label_h, palette, show_title=False)
+    for (kind, obj), (x, y, w, h) in zip(items, boxes):
+        if kind == "chart":
+            if caption and obj.get("title"):
+                label_h = int(0.26 * IN)
+                tb = slide.shapes.add_textbox(x, y, w, label_h)
+                tb.name = "Label"
+                tb.text_frame.margin_left = 0
+                tb.text_frame.word_wrap = True
+                run = tb.text_frame.paragraphs[0].add_run()
+                run.text = obj["title"].upper()
+                run.font.size = Pt(11)
+                run.font.bold = True
+                if label_color is not None:
+                    run.font.color.rgb = label_color
+                _add_chart(slide, obj, x, y + label_h, w, h - label_h, palette, show_title=False,
+                           text_color=text_color)
+            else:
+                _add_chart(slide, obj, x, y, w, h, palette, text_color=text_color)
         else:
-            _add_chart(slide, chart, left, y, box_w, h, palette)
-        y += h + gap
-        heights = heights[1:]
-    for im, box_h in zip(images, heights):
-        file = storage.image_dir(day) / im["file"]
-        with Image.open(file) as pil:
-            w, h = pil.size
-        scale = min(box_w / w, box_h / h)
-        pw, ph = int(w * scale), int(h * scale)
-        slide.shapes.add_picture(str(file), left + (box_w - pw) // 2, y, pw, ph)
-        y += box_h + gap
+            file = storage.image_dir(day) / obj["file"]
+            with Image.open(file) as pil:
+                iw, ih = pil.size
+            scale = min(w / iw, h / ih)
+            pw, ph = int(iw * scale), int(ih * scale)
+            slide.shapes.add_picture(str(file), x + (w - pw) // 2, y + (h - ph) // 2, pw, ph)

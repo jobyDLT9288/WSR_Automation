@@ -5,28 +5,97 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>WSR Automation</title>
 <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='template_mode.css') }}">
 </head>
-<body>
+<body data-mode="choose">
 <header>
   <h1>WSR Automation</h1>
-  <input id="reportTitle" class="report-title" value="Weekly Status Report" aria-label="Report title">
-  <input id="reportPeriod" class="period" placeholder="Reporting period, e.g. 23 – 29 November 2026" aria-label="Reporting period">
-  <span id="dateBadge" class="badge"></span>
-  <span id="prevBadge" class="badge muted"></span>
+  <input id="reportTitle" class="report-title manual-only" value="Weekly Status Report" aria-label="Report title">
+  <input id="reportPeriod" class="period manual-only" placeholder="Reporting period, e.g. 23 – 29 November 2026" aria-label="Reporting period">
+  <span id="dateBadge" class="badge manual-only"></span>
+  <span id="prevBadge" class="badge muted manual-only"></span>
+  <span class="header-right">
+    <button id="modeBtn" class="btn small ghost" hidden title="Go back to the start and pick a mode">⇄ Change mode</button>
+    <button id="resetBtn" class="btn small danger manual-only" title="Clear every slide in this report and begin again">↺ Reset &amp; start over</button>
+  </span>
 </header>
 
-<div id="dots" class="dots"></div>
+<!-- ============ choose how to work ============ -->
+<section id="modeScreen" class="mode-screen">
+  <h2>How would you like to build this report?</h2>
+  <div class="mode-cards">
+    <button class="mode-card" data-mode="manual">
+      <span class="mode-ico" aria-hidden="true">✍️</span>
+      <h3>Semi-automatic</h3>
+      <p>Build the report slide by slide. Enter or import data for each slide, chat with Claude to refine the points, add charts and images, and optionally copy the look of a reference picture.</p>
+      <span class="mode-go">Start slide by slide →</span>
+    </button>
+    <button class="mode-card" data-mode="template">
+      <span class="mode-ico" aria-hidden="true">📑</span>
+      <h3>Template</h3>
+      <p>Pick a pre-built deck. Claude breaks it down slide by slide, then you upload one file with this period's data and it replaces the text and numbers and regenerates the charts. The design stays exactly the same.</p>
+      <span class="mode-go">Refresh a template →</span>
+    </button>
+  </div>
+</section>
 
-<main class="viewport">
+<!-- ============ template mode ============ -->
+<section id="tplApp" class="tpl-app">
+  <div class="tpl-wrap">
+    <div class="tpl-card" id="tplStep1">
+      <h2><span class="step">1</span> Choose a template</h2>
+      <p class="muted">These are the decks in your template library. When you pick one, Claude reads it and lists what data each slide holds.</p>
+      <div id="tplGrid" class="tpl-grid"></div>
+      <div class="row">
+        <label class="btn small ghost filebtn">+ Upload a new template (.pptx)
+          <input type="file" id="tplUpload" accept=".pptx" hidden>
+        </label>
+      </div>
+      <div id="tplBreakdown" class="tpl-breakdown"></div>
+    </div>
+
+    <div class="tpl-card" id="tplStep2">
+      <h2><span class="step">2</span> Upload this period's data</h2>
+      <p class="muted">One file with all the data (Excel, CSV, Word, PDF or text), or several. Claude matches it to the template's slides, replaces last period's figures, and rebuilds the charts.</p>
+      <div class="row">
+        <label class="btn small ghost filebtn">+ Add data file(s)
+          <input type="file" id="tplFiles" multiple accept=".xlsx,.csv,.txt,.md,.json,.docx,.pdf" hidden>
+        </label>
+      </div>
+      <ul id="tplFileList" class="tpl-files"></ul>
+      <label>Reporting period
+        <input id="tplPeriod" placeholder="e.g. 23 – 29 November 2026 (used for dates in titles, labels and the footer)">
+      </label>
+      <label>Notes for Claude <small>(optional)</small>
+        <textarea id="tplNotes" rows="3" placeholder="Anything it should know: what an abbreviation means, which sheet to use, which numbers to ignore…"></textarea>
+      </label>
+      <button id="tplFill" class="btn primary big" disabled>Fill the template with Claude</button>
+    </div>
+
+    <div class="tpl-card" id="tplStep3" hidden>
+      <h2><span class="step">3</span> Review and download</h2>
+      <div id="tplSummary" class="tpl-summary"></div>
+      <div id="tplWarn"></div>
+      <div id="tplReview"></div>
+      <button id="tplGenerate" class="btn primary big">Download the PowerPoint</button>
+    </div>
+    <div id="tplStatus" class="tpl-status" role="status"></div>
+  </div>
+</section>
+
+<div id="dots" class="dots manual-only"></div>
+
+<main class="viewport manual-only">
   <div id="track" class="track"></div>
 </main>
 
-<footer>
+<footer class="manual-only">
   <button id="backBtn" class="btn ghost">← Back</button>
   <span id="status" class="status"></span>
   <button id="finishBtn" class="btn ghost">Finish &amp; choose template</button>
   <button id="nextBtn" class="btn primary">Next slide →</button>
 </footer>
+<div class="credit">Made by JJ with ❤️ for WTA</div>
 
 <template id="slideTpl">
   <section class="slide">
@@ -51,6 +120,29 @@
           <input type="file" class="imgFile" accept="image/png,image/jpeg,image/gif,image/webp" hidden>
         </label>
         <button class="btn small danger delSlide">Delete slide</button>
+      </div>
+
+      <h3>Style reference <small>(optional)</small></h3>
+      <p class="muted sr-help">Upload a picture of a slide whose look you want. Claude reads its layout, colours and bullet style, and <strong>this slide only</strong> is built that way. The reference picture itself is not put in the deck.</p>
+      <div class="style-ref">
+        <label class="btn small ghost filebtn sr-upload">+ Upload reference image
+          <input type="file" class="styleFile" accept="image/png,image/jpeg,image/gif,image/webp" hidden>
+        </label>
+        <div class="sr-card" hidden>
+          <img class="sr-img" alt="Style reference">
+          <div class="sr-info">
+            <div class="sr-status muted"></div>
+            <div class="sr-swatches"></div>
+            <div class="sr-controls">
+              <label>Layout <select class="srLayout"></select></label>
+              <label>Bullets <select class="srBullets"></select></label>
+            </div>
+            <div class="row">
+              <button class="btn small ghost srRetry">Re-analyze</button>
+              <button class="btn small danger srRemove">Remove</button>
+            </div>
+          </div>
+        </div>
       </div>
     </div>
 
@@ -133,5 +225,6 @@
 </template>
 
 <script src="{{ url_for('static', filename='app.js') }}"></script>
+<script src="{{ url_for('static', filename='template_mode.js') }}"></script>
 </body>
 </html>

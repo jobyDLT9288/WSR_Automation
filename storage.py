@@ -39,6 +39,8 @@ def normalize_slide(s: dict) -> dict:
     s.setdefault("chart", None)             # validated chart spec, see charts.py
     s.setdefault("chart_decision", None)    # None = not asked yet, "yes", "no"
     s.setdefault("chart_suggestion", "")    # what Claude proposes (shown until user decides)
+    # Reference image for this slide's look: {"file": name, "spec": validated style or None (analysis pending/failed)}
+    s.setdefault("style_ref", None)
     # Which earlier reports Claude may use: off | latest (default) | range (inclusive, null = open end)
     s.setdefault("history", {"mode": "latest", "from": None, "to": None})
     return s

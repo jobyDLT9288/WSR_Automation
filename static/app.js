@@ -73,6 +73,16 @@ function go(i, animate = true) {
   renderDots();
   setStatus("");
 }
+$("#resetBtn").onclick = async () => {
+  const n = report.slides.length;
+  if (!confirm(`Start this report over?\n\nAll ${n} slide${n > 1 ? "s" : ""} for ${report.date} will be cleared: data, images, ` +
+               `Claude's responses, charts and style references. The report title and period are kept.\n\n` +
+               `(A backup is kept in the data/_trash and uploads/_trash folders.)`)) return;
+  try {
+    const r = await j(`/api/reset?date=${report.date}`, { method: "POST" });
+    report = r.report; render(); go(0, false); setStatus("Report reset — start again from slide 1");
+  } catch (err) { setStatus(err.message, true); }
+};
 $("#backBtn").onclick = () => go(current - 1);
 $("#finishBtn").onclick = () => go(report.slides.length);
 $("#nextBtn").onclick = async () => {
@@ -129,6 +139,8 @@ function buildSlide(s, index) {
     } catch (err) { setStatus(err.message, true); }
     e.target.value = "";
   };
+
+  wireStyleRef(el, s);
 
   $(".delSlide", el).onclick = async () => {
     if (!confirm("Delete this slide and its images?")) return;
@@ -200,6 +212,69 @@ function buildSlide(s, index) {
   return el;
 }
 
+// ---------- style reference ----------
+const LAYOUTS = {
+  text_left_visual_right: "Text left, chart / images right", visual_left_text_right: "Chart / images left, text right",
+  text_top_visual_bottom: "Text on top, chart / images below", text_only: "Text only, full width", two_column_text: "Text in two columns",
+};
+const BULLET_STYLES = { dots: "Dots", numbers: "Numbers", cards: "Cards", none: "Plain lines" };
+const stylePalette = s => (s.style_ref && s.style_ref.spec ? s.style_ref.spec.palette.map(h => "#" + h) : PALETTE);
+
+function wireStyleRef(el, s) {
+  const card = $(".sr-card", el), status = $(".sr-status", el), upload = $(".sr-upload", el);
+  const selL = $(".srLayout", el), selB = $(".srBullets", el), sw = $(".sr-swatches", el);
+  Object.entries(LAYOUTS).forEach(([k, v]) => selL.add(new Option(v, k)));
+  Object.entries(BULLET_STYLES).forEach(([k, v]) => selB.add(new Option(v, k)));
+
+  function paint(error) {
+    const ref = s.style_ref, spec = ref && ref.spec;
+    card.hidden = !ref; upload.hidden = !!ref;
+    if (ref) {
+      $(".sr-img", el).src = `/uploads/${report.date}/${ref.file}`;
+      status.className = "sr-status " + (spec ? "muted" : "err");
+      status.textContent = spec ? (spec.notes || "Style read from the image.")
+        : (error || "Claude couldn't read this image's style yet. Try Re-analyze.");
+      sw.innerHTML = "";
+      if (spec) [spec.background, spec.title_color, spec.accent_color, spec.text_color, ...spec.palette].forEach(h => {
+        const d = document.createElement("span"); d.style.background = "#" + h; d.title = "#" + h; sw.appendChild(d);
+      });
+      selL.disabled = selB.disabled = !spec;
+      if (spec) { selL.value = spec.layout; selB.value = spec.bullet_style; }
+      $(".srRetry", el).textContent = spec ? "Re-analyze" : "Retry";
+    }
+    paintChart(el, s);   // chart colours + preview follow the style
+  }
+
+  const analyze = async (url, opts) => {
+    setStatus("Claude is reading the reference image…");
+    try {
+      const r = await j(url, opts);
+      s.style_ref = r.style_ref; paint(r.error); setStatus(r.error ? "" : "Style applied to this slide ✓");
+    } catch (err) { setStatus(err.message, true); }
+  };
+  $(".styleFile", el).onchange = e => {
+    const f = e.target.files[0]; if (!f) return;
+    const fd = new FormData(); fd.append("file", f);
+    analyze(`/api/slides/${s.id}/style-ref?date=${report.date}`, { method: "POST", body: fd });
+    e.target.value = "";
+  };
+  $(".srRetry", el).onclick = () => analyze(`/api/slides/${s.id}/style-ref/analyze`, { method: "POST" });
+  $(".srRemove", el).onclick = async () => {
+    try { await api(`/api/slides/${s.id}/style-ref?date=${report.date}`, { method: "DELETE" }); } catch (err) { return setStatus(err.message, true); }
+    s.style_ref = null; paint(); setStatus("Style reference removed");
+  };
+  const tweak = async () => {
+    if (!s.style_ref || !s.style_ref.spec) return;
+    const change = { layout: selL.value, bullet_style: selB.value };
+    try {
+      await j(`/api/slides/${s.id}`, { method: "PUT", json: { style_spec: change } });
+      Object.assign(s.style_ref.spec, change); paint();
+    } catch (err) { setStatus(err.message, true); }
+  };
+  selL.onchange = selB.onchange = tweak;
+  paint();
+}
+
 function imageCard(s, im, onChange) {
   const c = document.createElement("div"); c.className = "img-card";
   c.innerHTML = `<img alt=""><textarea rows="3" placeholder="Describe this image (what it shows, why it matters)…"></textarea><button class="btn small danger">✕</button>`;
@@ -261,8 +336,25 @@ function paintPreview(el, s) {
   $(".pv-title", el).textContent = s.headline || s.title || "Untitled slide";
   const ul = $(".pv-bullets", el); ul.innerHTML = "";
   s.bullets.forEach(b => { const li = document.createElement("li"); li.textContent = b; ul.appendChild(li); });
+  // follow the slide's style reference: colours, layout and bullet style (mirrors the exporter's rules)
+  const st = s.style_ref && s.style_ref.spec, pv = $(".preview", el);
+  [...pv.classList].filter(c => /^(lay|bs)-/.test(c)).forEach(c => pv.classList.remove(c));
+  pv.classList.toggle("styled", !!st);
+  const vars = { "--pv-bg": null, "--pv-title": null, "--pv-accent": null, "--pv-text": null, "--pv-align": null, "--pv-title-scale": null };
+  if (st) {
+    const visuals = !!(s.chart || s.images.length);
+    let lay = st.layout;
+    if (!visuals) lay = lay === "two_column_text" ? lay : "text_only";
+    else if (lay === "text_only" || lay === "two_column_text") lay = "text_left_visual_right";
+    pv.classList.add("lay-" + lay, "bs-" + st.bullet_style);
+    Object.assign(vars, { "--pv-bg": "#" + st.background, "--pv-title": "#" + st.title_color, "--pv-accent": "#" + st.accent_color,
+      "--pv-text": "#" + st.text_color, "--pv-align": st.title_align, "--pv-title-scale": { small: .8, medium: 1, large: 1.2 }[st.title_size] });
+  }
+  pv.classList.toggle("no-caps", !!st && !st.uppercase_label);
+  for (const [k, v] of Object.entries(vars)) v === null ? pv.style.removeProperty(k) : pv.style.setProperty(k, v);
+
   const chartBox = $(".pv-chart", el); chartBox.hidden = !s.chart;
-  if (s.chart) renderChart(chartBox, s.chart, true);
+  if (s.chart) renderChart(chartBox, s.chart, true, stylePalette(s));
   const imgs = $(".pv-imgs", el); imgs.innerHTML = "";
   s.images.forEach(im => {
     const i = document.createElement("img");
@@ -324,7 +416,7 @@ function paintChart(el, s) {
   $(".chart-offer", el).hidden = !offer;
   if (offer) $(".offer-text", el).textContent = "📊 " + s.chart_suggestion;
   $(".addChart", el).hidden = hasChart || !!offer || !s.bullets.length;
-  if (hasChart) renderChart($(".chart-box .chart-svg", el), s.chart);
+  if (hasChart) renderChart($(".chart-box .chart-svg", el), s.chart, false, stylePalette(s));
   paintPreview(el, s);
 }
 
@@ -339,13 +431,13 @@ function svg(tag, attrs = {}, text) {
 const short = (t, n) => (t.length > n ? t.slice(0, n - 1) + "…" : t);
 const fmt = v => (Math.abs(v) >= 1000 ? v.toLocaleString(undefined, { maximumFractionDigits: 0 }) : +v.toFixed(2) + "");
 
-function renderChart(box, c, compact = false) {
+function renderChart(box, c, compact = false, pal = PALETTE) {
   box.innerHTML = "";
   const W = compact ? 320 : 560, H = compact ? 220 : 280, root = svg("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": c.title || "chart" });
   box.appendChild(root);
   if (c.title) root.appendChild(svg("text", { x: W / 2, y: 16, "text-anchor": "middle", "font-weight": 600 }, c.title));
 
-  if (c.type === "pie") return renderPie(root, c, W, H, compact);
+  if (c.type === "pie") return renderPie(root, c, W, H, compact, pal);
 
   const multi = c.series.length > 1, L = 52, R = 12, T = c.title ? 30 : 12, B = multi ? 62 : 44;
   const all = c.series.flatMap(s => s.values);
@@ -364,7 +456,7 @@ function renderChart(box, c, compact = false) {
     root.appendChild(svg("text", { x: L + band * (i + 0.5), y: H - B + 15, "text-anchor": "middle" }, short(cat, band > 70 ? 14 : 8))));
 
   c.series.forEach((s, si) => {
-    const col = PALETTE[si % PALETTE.length];
+    const col = pal[si % pal.length];
     if (c.type === "bar") {
       const bw = (band * 0.7) / c.series.length;
       s.values.forEach((v, i) => {
@@ -385,7 +477,7 @@ function renderChart(box, c, compact = false) {
     }
   });
   root.appendChild(svg("line", { class: "axis", x1: L, x2: W - R, y1: y(0), y2: y(0) }));
-  if (multi) legend(root, c.series.map(s => s.name), W / 2, H - 10, true);
+  if (multi) legend(root, c.series.map(s => s.name), W / 2, H - 10, true, pal);
 }
 
 function niceStep(raw) {
@@ -393,17 +485,17 @@ function niceStep(raw) {
   return (f <= 1 ? 1 : f <= 2 ? 2 : f <= 5 ? 5 : 10) * p;
 }
 
-function legend(root, names, cx, y, center) {
+function legend(root, names, cx, y, center, pal) {
   const items = names.map((n, i) => ({ n: short(n, 18), i })), w = 22 + 7 * Math.max(...items.map(x => x.n.length));
   let x = center ? cx - (items.length * w) / 2 : cx;
   items.forEach(({ n, i }) => {
-    root.appendChild(svg("rect", { x, y: y - 9, width: 10, height: 10, fill: PALETTE[i % PALETTE.length], rx: 2 }));
+    root.appendChild(svg("rect", { x, y: y - 9, width: 10, height: 10, fill: pal[i % pal.length], rx: 2 }));
     root.appendChild(svg("text", { x: x + 14, y }, n));
     x += w;
   });
 }
 
-function renderPie(root, c, W, H, compact) {
+function renderPie(root, c, W, H, compact, pal) {
   const vals = c.series[0].values, total = vals.reduce((a, b) => a + b, 0) || 1;
   const cx = compact ? 85 : 170, cy = H / 2 + 8, r = compact ? 66 : 95;
   const lx = compact ? 160 : 330, ly = compact ? 70 : 50, lstep = compact ? 18 : 20, lmax = compact ? 16 : 22;
@@ -414,14 +506,14 @@ function renderPie(root, c, W, H, compact) {
     const [x0, y0] = p(a0, r), [x1, y1] = p(a1, r);
     const d = vals.length === 1 ? `M ${cx - r} ${cy} a ${r} ${r} 0 1 0 ${2 * r} 0 a ${r} ${r} 0 1 0 ${-2 * r} 0`
       : `M ${cx} ${cy} L ${x0} ${y0} A ${r} ${r} 0 ${large} 1 ${x1} ${y1} Z`;
-    const slice = svg("path", { d, fill: PALETTE[i % PALETTE.length], stroke: "var(--card)", "stroke-width": 2 });
+    const slice = svg("path", { d, fill: pal[i % pal.length], stroke: "var(--card)", "stroke-width": 2 });
     slice.appendChild(svg("title", {}, `${c.categories[i]}: ${fmt(v)} (${Math.round((v / total) * 100)}%)`));
     root.appendChild(slice);
     a0 = a1;
   });
   c.categories.forEach((cat, i) => {
     const y = ly + i * lstep;
-    root.appendChild(svg("rect", { x: lx, y: y - 9, width: 10, height: 10, fill: PALETTE[i % PALETTE.length], rx: 2 }));
+    root.appendChild(svg("rect", { x: lx, y: y - 9, width: 10, height: 10, fill: pal[i % pal.length], rx: 2 }));
     root.appendChild(svg("text", { x: lx + 16, y }, `${short(cat, lmax)} — ${Math.round((vals[i] / total) * 100)}%`));
   });
 }
