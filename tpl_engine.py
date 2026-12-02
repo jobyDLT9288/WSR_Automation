@@ -255,10 +255,63 @@ def apply(prs, plan: dict) -> list[str]:
     return warnings
 
 
-def build(template_path: Path, plan: dict):
-    """Open the template, apply the plan, return (BytesIO of the new deck, warnings)."""
+PAGE_NUMBER_NAMES = {"page number", "slide number"}
+
+
+def renumber_pages(prs):
+    """Make shapes named 'Page number' / 'Slide number' (plain digits) count 1, 2, 3... in the final order."""
+    for n, slide in enumerate(prs.slides, 1):
+        for sh in _walk(slide.shapes):
+            if sh.name.strip().lower() in PAGE_NUMBER_NAMES and sh.has_text_frame and sh.text_frame.text.strip().isdigit():
+                for p in sh.text_frame.paragraphs:
+                    if p.runs:
+                        _set_runs(p, [str(n)])
+                        break
+
+
+def restructure(prs, removed: set[int], n_original: int, anchors: list):
+    """Drop the slides numbered in `removed` and put the slides appended after the original `n_original` where the
+    user wanted them. anchors[k] is the ORIGINAL slide number new slide k goes after, or None for the end."""
+    ids = prs.slides._sldIdLst
+    items = list(ids)
+    seq = [("o", i) for i in range(1, n_original + 1)]
+    tail = []
+    for k, anchor in enumerate(anchors):
+        if anchor is None or not 1 <= anchor <= n_original:
+            tail.append(("n", k))
+            continue
+        # after the anchor slide and after any new slides already placed there, so they keep the user's order
+        pos = max(j for j, (t, v) in enumerate(seq) if (t == "o" and v == anchor) or (t == "n" and anchors[v] == anchor))
+        seq.insert(pos + 1, ("n", k))
+    seq += tail
+    keep = [(t, v) for t, v in seq if not (t == "o" and v in removed)]
+    if not keep:
+        raise ValueError("Every slide was removed. Keep at least one slide.")
+    for el in items:
+        ids.remove(el)
+    for i in removed:
+        if 1 <= i <= n_original:
+            prs.part.drop_rel(items[i - 1].rId)     # the slide's parts are not saved once unreferenced
+    for t, v in keep:
+        ids.append(items[v - 1] if t == "o" else items[n_original + v])
+
+
+def build(template_path: Path, plan: dict, structure: dict | None = None, day: str | None = None):
+    """Open the template, apply the plan, then (optionally) drop slides and add new ones.
+
+    structure = {"removed": [slide numbers], "added": [{"after": slide number|None, "slide": {title, headline,
+    bullets, chart, images}}]}.  Returns (BytesIO of the new deck, warnings)."""
+    import pptx_builder   # local import: pptx_builder pulls in the whole slide-building stack
     prs = Presentation(template_path)
     warnings = apply(prs, plan)
+    if structure:
+        removed = {int(i) for i in structure.get("removed") or []}
+        added = structure.get("added") or []
+        n_original = len(prs.slides)
+        if added:
+            pptx_builder.append_slides(prs, [a["slide"] for a in added], day or "")
+        restructure(prs, removed, n_original, [a.get("after") for a in added])
+        renumber_pages(prs)
     out = io.BytesIO()
     prs.save(out)
     out.seek(0)

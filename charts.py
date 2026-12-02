@@ -6,7 +6,10 @@ Spec shape (same for the UI preview and the native PowerPoint chart):
 """
 import math
 
-TYPES = {"bar", "line", "pie"}
+# bar = vertical columns; barh = horizontal bars; stacked = stacked columns. The semi-automatic mode only ever
+# asks Claude for bar/line/pie; template mode lets the user pick any of these.
+TYPES = {"bar", "barh", "stacked", "line", "area", "pie", "doughnut"}
+PIE_LIKE = {"pie", "doughnut"}
 MAX_CATEGORIES, MAX_SERIES = 15, 6
 
 
@@ -32,7 +35,7 @@ def validate(spec) -> dict | None:
         if not all(math.isfinite(v) for v in vals):
             return None
         clean.append({"name": str(s.get("name") or "Series"), "values": vals})
-    if spec["type"] == "pie":
+    if spec["type"] in PIE_LIKE:
         clean = clean[:1]
         if any(v < 0 for v in clean[0]["values"]):
             return None

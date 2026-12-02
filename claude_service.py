@@ -479,3 +479,187 @@ def fill_template(inv: list[dict], analysis: dict | None, data_text: str, profil
     except json.JSONDecodeError:
         raise RuntimeError("Claude returned an unreadable result; please try again.")
     return data
+
+
+# ------------------------------------------------------------ new slides in template mode
+# Two steps so the slide can never disagree with its chart:
+#   1. plan_new_slides: Claude decides HOW to build each slide's numbers (a query the program runs exactly).
+#   2. write_new_slides: Claude writes the headline and bullets from the tables the program computed.
+CHART_TYPES = ["bar", "barh", "stacked", "line", "area", "pie", "doughnut", "none"]
+CHART_TYPE_HELP = {"bar": "vertical columns", "barh": "horizontal bars", "stacked": "stacked columns",
+                   "line": "line", "area": "area", "pie": "pie", "doughnut": "doughnut", "none": "no chart",
+                   "auto": "you choose"}
+
+PLAN_SYSTEM = """You plan NEW slides for an existing report deck. For each slide the owner gives a heading, a \
+description of what the slide should show and what they expect from it, and a chart type. You also get the data \
+files (exact program-computed statistics, then the raw contents).
+
+You do NOT calculate the numbers. You write queries, and the program runs them exactly on the spreadsheet. A query \
+groups the rows of one sheet:
+- `source` (file name) and `sheet` (sheet name), exactly as in the statistics;
+- `x`: the column to group by (the chart's categories), with `x_bucket` "day", "week" or "month" when x is a date and \
+you want a time series, otherwise "none";
+- `series`: an optional second column to split by ("" for none);
+- `measure`: "count" (number of rows), or "sum" / "mean" of a numeric `value` column ("" for count);
+- `filters`: rows to keep, each {column, op, value} with op one of eq, ne, in (comma separated values), contains, \
+gte, lte, not_empty, is_empty (dates as YYYY-MM-DD);
+- `sort`: "x" or "value_desc"; `top_n`: keep only the first N groups (0 = all). Use top_n for rankings and to keep \
+pie charts to about six slices.
+Use column names exactly as listed. Give each query a short `label`.
+
+Every requested slide WILL be built, so plan the best slide you can from whatever the data does contain, even when \
+it is thin. For each slide return:
+- `status`: "ok" when the data fully covers what was asked; "partial" when only some of it is in the data (plan \
+queries for the part that is there, and say in `reason` exactly what is missing); "no_data" only when nothing in the \
+files relates to the request (say in `reason` what you looked for and did not find). Never invent data, and never \
+stretch an unrelated column to fit. Leave `reason` empty when status is ok.
+- `chart_type`: if the owner picked one, use EXACTLY that. If they chose "auto", pick the best: a time series -> \
+line or bar; shares of a whole in up to six parts -> pie; rankings or long names -> barh; a split of each category \
+-> stacked. "none" means no chart (you may still write queries for numbers to quote). Pie and doughnut use one \
+series.
+- `chart_title` (short) and `y_label` (what the numbers are, e.g. "Incidents").
+- `queries` (at most three) and `chart_query`: the label of the query that feeds the chart ("" if no chart).
+- `manual_table`: ONLY when the numbers must come from non-spreadsheet text (a Word/PDF/text file). Then give the \
+categories and series values you read from the text; otherwise leave `categories` and `series` empty."""
+
+_QUERY_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "label": {"type": "string"}, "source": {"type": "string"}, "sheet": {"type": "string"},
+        "x": {"type": "string"}, "x_bucket": {"type": "string", "enum": ["none", "day", "week", "month"]},
+        "series": {"type": "string"}, "measure": {"type": "string", "enum": ["count", "sum", "mean"]},
+        "value": {"type": "string"},
+        "filters": {"type": "array", "items": {
+            "type": "object",
+            "properties": {"column": {"type": "string"},
+                           "op": {"type": "string", "enum": ["eq", "ne", "in", "contains", "gte", "lte", "not_empty", "is_empty"]},
+                           "value": {"type": "string"}},
+            "required": ["column", "op", "value"], "additionalProperties": False}},
+        "sort": {"type": "string", "enum": ["x", "value_desc"]}, "top_n": {"type": "integer"},
+    },
+    "required": ["label", "source", "sheet", "x", "x_bucket", "series", "measure", "value", "filters", "sort", "top_n"],
+    "additionalProperties": False,
+}
+
+PLAN_SCHEMA = {
+    "type": "object",
+    "properties": {"slides": {"type": "array", "items": {
+        "type": "object",
+        "properties": {
+            "id": {"type": "string"}, "status": {"type": "string", "enum": ["ok", "partial", "no_data"]}, "reason": {"type": "string"},
+            "chart_type": {"type": "string", "enum": CHART_TYPES}, "chart_title": {"type": "string"},
+            "y_label": {"type": "string"}, "queries": {"type": "array", "items": _QUERY_SCHEMA},
+            "chart_query": {"type": "string"},
+            "manual_table": {"type": "object", "properties": {
+                "categories": {"type": "array", "items": {"type": "string"}},
+                "series": {"type": "array", "items": {
+                    "type": "object",
+                    "properties": {"name": {"type": "string"}, "values": {"type": "array", "items": {"type": "number"}}},
+                    "required": ["name", "values"], "additionalProperties": False}}},
+                "required": ["categories", "series"], "additionalProperties": False},
+        },
+        "required": ["id", "status", "reason", "chart_type", "chart_title", "y_label", "queries", "chart_query", "manual_table"],
+        "additionalProperties": False}}},
+    "required": ["slides"], "additionalProperties": False,
+}
+
+PLAN_SUFFIX = (
+    "\n\nRespond with ONLY a JSON object, no markdown fences, in exactly this shape: "
+    '{"slides": [{"id": "...", "status": "ok|partial|no_data", "reason": "", "chart_type": "bar|barh|stacked|line|area|pie|doughnut|none", '
+    '"chart_title": "...", "y_label": "...", "queries": [{"label": "...", "source": "file.xlsx", "sheet": "Sheet", '
+    '"x": "Column", "x_bucket": "none|day|week|month", "series": "", "measure": "count|sum|mean", "value": "", '
+    '"filters": [{"column": "...", "op": "eq", "value": "..."}], "sort": "x|value_desc", "top_n": 0}], '
+    '"chart_query": "label", "manual_table": {"categories": [], "series": []}}]}'
+)
+
+
+def _slide_requests(specs: list[dict]) -> str:
+    lines = []
+    for s in specs:
+        want = s.get("chart_type", "auto")
+        lines.append(f"- id {s['id']}: heading \"{s['heading']}\"\n  what the owner wants: {s['description']}\n"
+                     f"  chart type chosen: {want} ({CHART_TYPE_HELP.get(want, want)})")
+    return "\n".join(lines)
+
+
+def plan_new_slides(specs: list[dict], data_text: str, profile_text: str, period: str, notes: str) -> list[dict]:
+    """Step 1: how to build the data for each requested slide. Returns one plan dict per spec (same ids)."""
+    parts = [f"Reporting period: {period or '(not given)'}"]
+    if notes.strip():
+        parts += ["Notes from the user:", notes.strip()]
+    parts += ["", "Slides to plan:", _slide_requests(specs), ""]
+    if profile_text.strip():
+        parts += ["Exact statistics computed by the program from the spreadsheets:", profile_text.strip(), ""]
+    parts += ["Raw file contents:", data_text]
+    messages = [{"role": "user", "content": [{"type": "text", "text": "\n".join(parts)}]}]
+    text = _call(PLAN_SYSTEM, PLAN_SUFFIX, PLAN_SCHEMA, messages, max_tokens=12000)
+    try:
+        slides = _parse_json(text)["slides"]
+        return [s for s in slides if isinstance(s, dict) and s.get("id") in {sp["id"] for sp in specs}]
+    except (json.JSONDecodeError, KeyError, TypeError):
+        raise RuntimeError("Claude returned an unreadable plan for the new slides; please try again.")
+
+
+WRITE_SYSTEM = """You write the text of NEW slides for an existing report deck. For each slide you get the owner's \
+heading and description, and the exact tables the program computed from their data. Use ONLY the numbers in those \
+tables; never recompute or estimate. You also get examples of the deck's existing labels and headlines, so match \
+their tone and length.
+
+For each slide return:
+- `kicker`: a short section label (at most 40 characters) based on the heading.
+- `headline`: ONE sentence, at most 70 characters, that states the main finding with its key number, e.g. \
+"High-priority incidents made up 81% of the week's tickets". It must be true for the tables.
+- `bullets`: 3 to 5 points, each at most 25 words, with the facts the owner asked for (peaks, shares, comparisons, \
+changes, outliers), quoting figures from the tables.
+- `derivation`: one sentence on how the numbers were obtained, e.g. "Count of incidents per day from the Incident \
+sheet, split by priority." If a table failed to compute or the tables don't show what the owner asked for, say so \
+here plainly instead of filling the gap.
+
+Every slide is built, even when the data is incomplete. Each slide has a DATA STATUS:
+- COMPLETE: write it normally.
+- PARTIAL: build the slide from what the tables DO show, and state plainly ON THE SLIDE what is missing, as the last \
+bullet (e.g. "No customer satisfaction data was available in the uploaded file."). Do not estimate the missing part.
+- NONE: there are no tables. Still write the slide, but say so: a headline such as "No satisfaction data for this \
+period", and 2 or 3 bullets that state what the slide was meant to show and that the data was not available in the \
+uploaded file (e.g. "The uploaded data contains no satisfaction scores." / "Figures will be added once the data is \
+available."). Use no numbers at all. Word it for the finished deck, not as a message to the user.
+Neutral, professional status-report tone."""
+
+WRITE_SCHEMA = {
+    "type": "object",
+    "properties": {"slides": {"type": "array", "items": {
+        "type": "object",
+        "properties": {"id": {"type": "string"}, "kicker": {"type": "string"}, "headline": {"type": "string"},
+                       "bullets": {"type": "array", "items": {"type": "string"}}, "derivation": {"type": "string"}},
+        "required": ["id", "kicker", "headline", "bullets", "derivation"], "additionalProperties": False}}},
+    "required": ["slides"], "additionalProperties": False,
+}
+
+WRITE_SUFFIX = (
+    "\n\nRespond with ONLY a JSON object, no markdown fences, in exactly this shape: "
+    '{"slides": [{"id": "...", "kicker": "...", "headline": "...", "bullets": ["..."], "derivation": "..."}]}'
+)
+
+
+def write_new_slides(items: list[dict], style_examples: list[str], period: str) -> list[dict]:
+    """Step 2: headline/bullets from computed tables. items: [{"spec": spec, "tables": [table, ...], "problems": [str]}]"""
+    parts = [f"Reporting period: {period or '(not given)'}", "",
+             "Examples of the deck's existing labels and headlines:", *[f"- {e}" for e in style_examples[:10]], ""]
+    for it in items:
+        sp = it["spec"]
+        parts += [f"=== Slide id {sp['id']} ===", f"Heading: {sp['heading']}", f"What the owner wants: {sp['description']}",
+                  f"DATA STATUS: {it.get('data_status', 'complete').upper()}"
+                  + (f" - {it['data_reason']}" if it.get("data_reason") else "")]
+        for t in it["tables"]:
+            parts += [f"Table '{t['label']}': {t['description']} ({t['rows_used']} rows used)",
+                      "  categories: " + json.dumps(t["categories"], ensure_ascii=False)]
+            parts += [f"  series '{s['name']}': " + json.dumps(s["values"]) for s in t["series"]]
+        for p in it["problems"]:
+            parts.append("PROBLEM: " + p)
+        parts.append("")
+    messages = [{"role": "user", "content": [{"type": "text", "text": "\n".join(parts)}]}]
+    text = _call(WRITE_SYSTEM, WRITE_SUFFIX, WRITE_SCHEMA, messages, max_tokens=8000)
+    try:
+        return [s for s in _parse_json(text)["slides"] if isinstance(s, dict)]
+    except (json.JSONDecodeError, KeyError, TypeError):
+        raise RuntimeError("Claude returned unreadable slide text; please try again.")

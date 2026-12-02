@@ -5,4 +5,5 @@ uploads/
 __pycache__/
 
 # generated template breakdowns (regenerable cache; stays local)
+ppt_templates/_analysis/
 ppt_templates/*.analysis.json

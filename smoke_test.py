@@ -291,7 +291,17 @@ if deck_tpl:
     script.append(RuntimeError("Claude returned an unreadable breakdown of the template; please try again."))
     r2 = c.post(f"/api/templates/{T}/analyze"); assert r2.status_code == 502 and "unreadable" in r2.get_json()["error"]
     assert c.get(f"/api/templates/{T}/analysis").get_json()["status"] == "ready", "a failed re-analysis must not wipe the good one"
-    print("template upload ok (bad/duplicate rejected); analysis stored")
+    lib = pptx_builder.TEMPLATE_DIR
+    assert (lib / "_analysis" / f"{T}.analysis.json").exists() and not list(lib.glob("*.analysis.json")), "analysis lives in _analysis/"
+    assert pptx_builder.list_templates() == sorted([T, "mini.pptx"]), "the _analysis folder must not show up as a template"
+    # an analysis saved by an earlier version (next to the template) is moved into _analysis/, not lost or overwritten
+    (lib / "mini.pptx.analysis.json").write_text('{"legacy": true}', encoding="utf-8")
+    (lib / "_analysis" / f"{T}.analysis.json").rename(lib / f"{T}.analysis.json")
+    app._migrate_analysis_files()
+    assert not list(lib.glob("*.analysis.json")) and len(list((lib / "_analysis").glob("*.analysis.json"))) == 2
+    assert c.get(f"/api/templates/{T}/analysis").get_json()["status"] == "ready", "migrated analysis is still recognised"
+    (lib / "_analysis" / "mini.pptx.analysis.json").unlink()   # test housekeeping (temp folder)
+    print("template upload ok (bad/duplicate rejected); analysis stored in _analysis/, legacy files migrated")
 
     # run: template + data file (exact statistics are computed in code, not by Claude)
     assert c.put("/api/template-run", json={"template": T, "period": "23 – 29 November 2026", "notes": "WTA = Web Tech Admin"}).status_code == 200
@@ -388,6 +398,165 @@ if deck_tpl:
     assert [s["name"] for s in els1[chart_el["id"]]["series"]] == names0, "blank series name must fall back to the template's"
     print(f"generate ok: only planned elements changed; formatting, geometry and chart styling intact "
           f"(table rows {len(table_el['rows'])}->{rows_after}, capacity {cap}; legend names kept: {names0})")
+    # ------------------------------------------------------------------ 12) delete slides / add new slides
+    import data_query  # noqa: E402
+    # 12a) the query engine: exact numbers computed in code
+    qwb = openpyxl.Workbook(); qw = qwb.active; qw.title = "Incidents"
+    qw.append(["Number", "Created", "Priority", "State", "Hours"])
+    rows_q = [("INC1", "2026-11-23 08:00:00", "2 - High", "Resolved", 2), ("INC2", "2026-11-23 09:30:00", "2 - High", "Closed", 4),
+              ("INC3", "2026-11-24 10:00:00", "3 - Moderate", "Resolved", 6), ("INC4", "2026-11-25 11:00:00", "2 - High", "On Hold", 8),
+              ("INC5", "2026-11-30 12:00:00", "4 - Low", "Resolved", 10), ("INC6", "not a date", "4 - Low", "Resolved", 12)]
+    for r_ in rows_q: qw.append(list(r_))
+    qb = io.BytesIO(); qwb.save(qb)
+    qpath = tmp / "q.xlsx"; qpath.write_bytes(qb.getvalue())
+    ft = {"q.xlsx": data_query.load_tables(qpath)}
+    r1 = data_query.run_query(ft, {"x": "priority", "measure": "count"})
+    assert r1["categories"] == ["2 - High", "3 - Moderate", "4 - Low"] and r1["series"][0]["values"] == [3, 1, 2], r1
+    r2 = data_query.run_query(ft, {"x": "Created", "x_bucket": "day", "series": "Priority", "measure": "count"})
+    assert r2["categories"] == ["Nov-23", "Nov-24", "Nov-25", "Nov-30"] and r2["rows_skipped"] == 1
+    assert {s["name"]: s["values"] for s in r2["series"]}["2 - High"] == [2, 0, 1, 0]
+    r3 = data_query.run_query(ft, {"x": "Created", "x_bucket": "week", "measure": "count"})
+    assert r3["categories"] == ["Wk of Nov-23", "Wk of Nov-30"] and r3["series"][0]["values"] == [4, 1]
+    r4 = data_query.run_query(ft, {"x": "State", "measure": "sum", "value": "Hours", "sort": "value_desc", "top_n": 2,
+                                   "filters": [{"column": "Priority", "op": "ne", "value": "4 - Low"}]})
+    assert r4["categories"] == ["Resolved", "On Hold"] and r4["series"][0]["values"] == [8, 8]   # Closed (4) is cut by top_n
+    r5 = data_query.run_query(ft, {"x": "Priority", "measure": "mean", "value": "Hours", "filters": [{"column": "Created", "op": "gte", "value": "2026-11-24"}]})
+    # the row whose date can't be parsed is excluded by a date filter, so 4 - Low is just INC5 (10h)
+    assert dict(zip(r5["categories"], r5["series"][0]["values"])) == {"3 - Moderate": 6.0, "2 - High": 8.0, "4 - Low": 10.0}
+    for bad in ({"x": "Nope", "measure": "count"}, {"x": "Priority", "measure": "sum"},
+                {"x": "Priority", "measure": "count", "filters": [{"column": "State", "op": "eq", "value": "zzz"}]}):
+        try:
+            data_query.run_query(ft, bad); raise AssertionError("query should have failed")
+        except data_query.QueryError:
+            pass
+    print("query engine ok: counts, day/week buckets, series split, sum/mean, filters, top_n, clear errors")
+
+    # 12b) the slide plan: remove slides, describe new ones, validation, template change resets
+    n_slides = len(inv0)
+    assert c.put("/api/template-run/slides", json={"removed": [3, 99, True], "added": []}).get_json()["slides"]["removed"] == [3]
+    assert c.put("/api/template-run/slides", json={"removed": list(range(1, n_slides + 1)), "added": []}).status_code == 400
+    assert c.put("/api/template-run/slides", json={"added": [{"heading": "", "description": "x"}]}).status_code == 400
+    assert c.put("/api/template-run/slides", json={"added": [{"heading": "H", "description": ""}]}).status_code == 400
+    assert c.put("/api/template-run/slides", json={"added": [{"heading": "H", "description": "d", "chart_type": "radar"}]}).status_code == 400
+    v = c.put("/api/template-run/slides", json={"removed": [3, 5], "added": [
+        {"heading": "Incidents by priority", "description": "How many incidents per priority? Call out the biggest share.", "chart_type": "pie", "after": 2},
+        {"heading": "Daily volume", "description": "Incidents opened per day, split by priority.", "chart_type": "auto", "after": 2},
+        {"heading": "Oddities", "description": "Show customer satisfaction scores.", "chart_type": "bar"}]}).get_json()
+    A1, A2, A3 = (s["spec"]["id"] for s in v["new_slides"])
+    assert v["slides"]["removed"] == [3, 5] and v["new_slides"][0]["spec"]["after"] == 2 and v["new_slides"][2]["spec"]["after"] is None
+    print("slide plan ok: removal + added specs validated")
+
+    # 12c) build the new slides: Claude plans queries, the program runs them, Claude writes from the computed tables
+    c.post("/api/template-run/files", data={"files": (io.BytesIO(qb.getvalue()), "q.xlsx")}, content_type="multipart/form-data")
+    assert (tmp / "data" / "_template_runs").exists() and (storage.DATA_DIR / "_template_runs" / f"{today}_files" / "q.xlsx").exists()
+    def q_(label, **kw):
+        base = {"label": label, "source": "q.xlsx", "sheet": "Incidents", "x": "Priority", "x_bucket": "none", "series": "",
+                "measure": "count", "value": "", "filters": [], "sort": "x", "top_n": 0}
+        return {**base, **kw}
+    plans = {"slides": [
+        {"id": A1, "status": "ok", "reason": "", "chart_type": "pie", "chart_title": "Incidents by priority", "y_label": "Incidents",
+         "queries": [q_("by priority")], "chart_query": "by priority", "manual_table": {"categories": [], "series": []}},
+        {"id": A2, "status": "ok", "reason": "", "chart_type": "stacked", "chart_title": "Incidents per day", "y_label": "Incidents",
+         "queries": [q_("per day", x="Created", x_bucket="day", series="Priority"), q_("broken", x="Nope")], "chart_query": "per day",
+         "manual_table": {"categories": [], "series": []}},
+        {"id": A3, "status": "no_data", "reason": "The file has no satisfaction scores.", "chart_type": "bar", "chart_title": "",
+         "y_label": "", "queries": [], "chart_query": "", "manual_table": {"categories": [], "series": []}}]}
+    a3_text = {"id": A3, "kicker": "Customer satisfaction", "headline": "No satisfaction data for this period",
+               "bullets": ["The uploaded data contains no satisfaction scores.", "Figures will be added once the data is available."],
+               "derivation": "No relevant data in the uploaded file."}
+    writes = {"slides": [
+        {"id": A1, "kicker": "Priority mix", "headline": "High priority made up half of all incidents", "bullets": ["3 of 6 incidents were P2.", "2 were P4."], "derivation": "Count of incidents by priority."},
+        {"id": A2, "kicker": "Daily volume", "headline": "Monday was the busiest day", "bullets": ["2 incidents on 23 Nov."], "derivation": "Incidents per day by priority."},
+        a3_text]}
+    fill2 = {"text_updates": [], "chart_updates": [], "table_updates": [], "not_found": [], "summary": "Nothing else changed."}
+    script += [fill2, plans, writes]
+    v = c.post("/api/template-run/fill").get_json()
+    sent_all = json.dumps(sent[-3:], ensure_ascii=False, default=str)
+    assert "Slides to plan" in sent_all and "per priority" in sent_all and "Table 'by priority'" in sent_all
+    assert all(f"s{n}:" not in json.dumps(sent[-3]["messages"][0]["content"], default=str) for n in (3, 5)), "removed slides are not sent for filling"
+    res = {s["spec"]["id"]: s["result"] for s in v["new_slides"]}
+    assert res[A1]["ok"] and res[A1]["chart"]["type"] == "pie" and res[A1]["chart"]["series"][0]["values"] == [3.0, 1.0, 2.0], res[A1]
+    assert res[A2]["ok"] and res[A2]["chart"]["type"] == "stacked" and any("couldn't be computed" in p for p in res[A2]["problems"])
+    assert res[A2]["chart"]["categories"] == ["Nov-23", "Nov-24", "Nov-25", "Nov-30"]
+    # a slide is ALWAYS built; missing data changes what it says, and the data status says how much it is backed
+    assert res[A1]["data_status"] == "full" and not res[A1]["data_reason"]
+    assert res[A2]["data_status"] == "partial" and res[A2]["data_reason"], "one query failed: built from the rest, flagged partial"
+    assert res[A3]["ok"] and res[A3]["data_status"] == "none" and res[A3]["chart"] is None and res[A3]["chart_data"] is None
+    assert "satisfaction" in res[A3]["data_reason"] and res[A3]["bullets"] == a3_text["bullets"], "no-data slide is built, not refused"
+    write_prompt = json.dumps(sent[-1]["messages"][0]["content"], ensure_ascii=False)
+    assert "DATA STATUS: NONE - The file has no satisfaction scores." in write_prompt and "DATA STATUS: PARTIAL" in write_prompt \
+        and "DATA STATUS: COMPLETE" in write_prompt, "Claude is told how complete each slide's data is"
+    assert [s["slide"] for s in v["review"]] == [n for n in range(1, n_slides + 1) if n not in (3, 5)], "removed slides are not reviewed"
+    print("new slides ok: queries run in code; full / partial / no-data slides are all built and labelled")
+
+    # 12d) edits: switch chart type with no Claude call, edit text, rebuild one slide
+    calls_before = len(sent)
+    e = c.put(f"/api/template-run/new-slides/{A1}", json={"chart_type": "doughnut", "headline": "My own headline", "bullets": ["one", "two", "three"]}).get_json()
+    r_ = next(s["result"] for s in e["new_slides"] if s["spec"]["id"] == A1)
+    assert r_["chart"]["type"] == "doughnut" and r_["headline"] == "My own headline" and r_["bullets"] == ["one", "two", "three"]
+    assert c.put(f"/api/template-run/new-slides/{A1}", json={"chart_type": "radar"}).status_code == 400
+    assert c.put("/api/template-run/new-slides/nope", json={"headline": "x"}).status_code == 400, "can't edit a slide that isn't built"
+    assert len(sent) == calls_before, "changing the chart type must not call Claude"
+    # rebuild one slide whose only query fails although Claude said 'ok': still built, as a no-data slide, with the reason
+    script += [{"slides": [{"id": A3, "status": "ok", "reason": "", "chart_type": "bar", "chart_title": "By priority", "y_label": "n",
+                            "queries": [q_("p", x="Nope")], "chart_query": "p", "manual_table": {"categories": [], "series": []}}]},
+               {"slides": [a3_text]}]
+    e = c.post(f"/api/template-run/new-slides/{A3}/build").get_json()
+    r3 = next(s["result"] for s in e["new_slides"] if s["spec"]["id"] == A3)
+    assert r3["ok"] and r3["data_status"] == "none" and r3["chart"] is None and r3["problems"] and r3["data_reason"] and r3["bullets"], r3
+    assert c.put(f"/api/template-run/new-slides/{A3}", json={"chart_type": "bar"}).status_code == 400, "no data -> no chart to switch to"
+    assert c.put(f"/api/template-run/new-slides/{A3}", json={"bullets": ["The uploaded data contains no satisfaction scores."]}).status_code == 200
+    # changing what the user asked for drops that slide's built result; other results survive
+    spec_list = [s["spec"] for s in e["new_slides"]]
+    spec_list[1] = dict(spec_list[1], description="something else entirely")
+    e = c.put("/api/template-run/slides", json={"removed": [3, 5], "added": spec_list}).get_json()
+    got = {s["spec"]["id"]: s["result"] for s in e["new_slides"]}
+    assert got[A2] is None and got[A1] is not None and got[A3] is not None
+    script += [{"slides": [plans["slides"][1]]}, {"slides": [writes["slides"][1]]}]
+    c.post(f"/api/template-run/new-slides/{A2}/build")
+    print("edits ok: chart type switch is free, text editable, single-slide rebuild, stale results dropped")
+
+    # 12e) generate: removed slides gone, new slides at the right place, pages renumbered, rest untouched
+    n_before = len(Presentation(tpath).slides)
+    g = c.post("/api/template-run/generate")
+    assert g.status_code == 200
+    outp2 = tmp / "structured.pptx"; outp2.write_bytes(g.data)
+    p2 = Presentation(outp2); slides2 = list(p2.slides)
+    assert len(slides2) == n_before - 2 + 3, (len(slides2), n_before)          # -2 removed, +3 added (incl. the no-data slide)
+    def stext(slide, name):
+        return next((sh.text_frame.text for sh in tpl_engine._walk(slide.shapes) if sh.name == name and sh.has_text_frame), None)
+    kick = [stext(s, "Kicker") for s in slides2]
+    # original slides 1,2 | new after 2 (A1 then A2, in the order asked) | 4,6,7,8,9,10,11 | A3 at the end
+    assert kick[2] == "PRIORITY MIX" and kick[3] == "DAILY VOLUME" and kick[-1] == "CUSTOMER SATISFACTION", kick
+    assert stext(slides2[2], "Title") == "My own headline"
+    # the slide without data is in the deck, says so, and has no chart and no numbers
+    last = slides2[-1]
+    assert stext(last, "Title") == "No satisfaction data for this period"
+    assert "no satisfaction scores" in stext(last, "Key points") and not any(getattr(sh, "has_chart", False) and sh.has_chart for sh in last.shapes)
+    assert not any(ch.isdigit() for ch in stext(last, "Key points")), "a no-data slide must not show numbers"
+    pages = [stext(s, "Page number") for s in slides2]
+    assert [p for p in pages if p] == [str(i + 1) for i, p in enumerate(pages) if p], f"page numbers must count 1..n: {pages}"
+    new_chart = next(sh for sh in slides2[2].shapes if getattr(sh, "has_chart", False) and sh.has_chart)
+    assert "DOUGHNUT" in str(new_chart.chart.chart_type), new_chart.chart.chart_type
+    stacked = next(sh for sh in slides2[3].shapes if getattr(sh, "has_chart", False) and sh.has_chart)
+    assert "COLUMN_STACKED" in str(stacked.chart.chart_type)
+    assert "Kroger" in (stext(slides2[2], "Footer") or ""), "new slides carry the template's footer"
+    for s in slides2:
+        for shp in s.shapes:
+            # a template's divider lines are legitimately zero-thick in one direction; everything else needs a real size
+            assert shp.width >= 0 and shp.height >= 0 and (shp.width > 0 or shp.height > 0) and shp.left >= 0 and shp.top >= 0, (shp.name, "bad geometry")
+            assert shp.left + shp.width <= p2.slide_width + 10 and shp.top + shp.height <= p2.slide_height + 10, (shp.name, "off-slide")
+    kept_text = [stext(slides2[i], "Title") for i in (0, 1)]
+    assert kept_text == [stext(Presentation(tpath).slides[i], "Title") for i in (0, 1)], "kept slides keep their content"
+    print(f"structured generate ok: {n_before} -> {len(slides2)} slides, order {kick[:5]}…, pages renumbered, new charts native")
+
+    # 12f) guard rails at generate time
+    c.put("/api/template-run/slides", json={"removed": [], "added": [{"heading": "Never built", "description": "needs data", "chart_type": "bar"}]})
+    g2 = c.post("/api/template-run/generate")
+    assert g2.status_code == 200 and "never built" in g2.headers["X-WSR-Warnings"].lower() and len(Presentation(io.BytesIO(g2.data)).slides) == n_before
+    print("unbuilt new slide is left out with a warning")
+    c.put("/api/template-run", json={"template": "mini.pptx"})
+    assert c.get("/api/template-run").get_json()["slides"] == {"removed": [], "added": []}, "changing template resets slide choices"
     pptx_builder.TEMPLATE_DIR = real_dir
 else:
     print("template mode test skipped (no WTA_* template)")

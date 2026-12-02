@@ -57,7 +57,7 @@
   async function selectTemplate(name) {
     try {
       TPL.run = await j("/api/template-run", { method: "PUT", json: { template: name } });
-      TPL.selected = name; TPL.analysis = null;
+      TPL.selected = name; TPL.analysis = null; TPL.addForm = null;
       renderAll();
       await loadAnalysis(name, true);
     } catch (err) { status(err.message, "bad"); }
@@ -92,17 +92,90 @@
       h("div", { class: "bd-actions" },
         h("button", { class: "btn small ghost", onclick: async () => { await analyze(name); renderAll(); } }, "Re-analyse"),
         h("span", { class: "muted" }, "Open a slide to see the data it holds.")));
+    const removedNow = TPL.run.slides.removed;
     a.slides.forEach(s => {
+      const gone = removedNow.includes(s.slide);
       const pts = h("ul");
       s.data_points.forEach(d => pts.append(h("li", {},
         h("strong", {}, d.label), " ", kindPill(d.kind),
         d.data_needed ? h("div", { class: "muted" }, "Needs: " + d.data_needed) : null,
         d.example ? h("div", { class: "eg" }, "e.g. " + d.example) : null)));
-      box.append(h("details", { class: "bd-slide" },
-        h("summary", {}, `Slide ${s.slide} — ${s.topic} `, h("span", {}, `· ${s.data_points.length} data point${s.data_points.length === 1 ? "" : "s"}`)),
+      const toggle = h("button", { class: "btn small ghost bd-rm", title: gone ? "Keep this slide in the deck" : "Leave this slide out of the deck",
+        onclick: e => { e.preventDefault(); e.stopPropagation(); toggleRemoved(s.slide); } }, gone ? "↩ Restore" : "🗑 Remove");
+      box.append(h("details", { class: "bd-slide" + (gone ? " removed" : "") },
+        h("summary", {}, h("span", { class: "bd-title" }, `Slide ${s.slide} — ${s.topic} `, h("span", {}, gone ? "· will be removed from the deck"
+          : `· ${s.data_points.length} data point${s.data_points.length === 1 ? "" : "s"}`)), toggle),
         h("div", { class: "bd-body" }, h("p", {}, s.summary), pts,
           s.static_elements.length ? h("div", { class: "bd-static" }, "Kept as is: " + s.static_elements.join("; ")) : null)));
     });
+    box.append(renderAddedSlides());
+  }
+
+  // ---------------------------------------------------------------- customising the deck: delete / add slides
+  const CHART_OPTIONS = [
+    ["auto", "✨ Auto", "Claude picks the best chart for the data"], ["bar", "▥ Bar", "Vertical columns"],
+    ["barh", "☰ Horizontal bar", "Horizontal bars, good for rankings"], ["stacked", "▤ Stacked bar", "Each column split into parts"],
+    ["line", "📈 Line", "Trend over time"], ["area", "◢ Area", "Trend over time, filled"],
+    ["pie", "◔ Pie", "Shares of a whole"], ["doughnut", "◎ Doughnut", "Shares of a whole"], ["none", "✕ No chart", "Text only"]];
+  const chartLabel = v => (CHART_OPTIONS.find(o => o[0] === v) || [v, v])[1];
+  const topics = () => Object.fromEntries(((TPL.analysis && TPL.analysis.slides) || []).map(s => [s.slide, s.topic]));
+  const planCopy = () => ({ removed: [...TPL.run.slides.removed], added: TPL.run.slides.added.map(x => ({ ...x })) });
+
+  async function savePlan(plan) {
+    try { TPL.run = await j("/api/template-run/slides", { method: "PUT", json: plan }); renderAll(); } catch (err) { status(err.message, "bad"); }
+  }
+  function toggleRemoved(n) {
+    const p = planCopy();
+    p.removed = p.removed.includes(n) ? p.removed.filter(x => x !== n) : [...p.removed, n];
+    savePlan(p);
+  }
+  const placement = s => (s.after ? `after slide ${s.after}${topics()[s.after] ? " — " + topics()[s.after] : ""}` : "at the end of the deck");
+
+  function renderAddedSlides() {
+    const wrap = h("div", { class: "added" }, h("h3", {}, "Slides you've added"));
+    const specs = TPL.run.slides.added;
+    if (!specs.length && !TPL.addForm) wrap.append(h("p", { class: "muted" }, "None yet. Add a slide to show something the template doesn't cover; Claude builds it from your data."));
+    specs.forEach((s, i) => wrap.append(h("div", { class: "added-card" },
+      h("div", { class: "ac-main" }, h("strong", {}, s.heading), h("div", { class: "muted" }, s.description),
+        h("div", { class: "ac-meta" }, h("span", { class: "pill" }, chartLabel(s.chart_type)), h("span", { class: "muted" }, placement(s)))),
+      h("div", { class: "ac-btns" },
+        h("button", { class: "btn small ghost", onclick: () => { TPL.addForm = { index: i }; renderBreakdown(); } }, "Edit"),
+        h("button", { class: "btn small ghost", onclick: () => { const p = planCopy(); p.added.splice(i, 1); savePlan(p); } }, "Remove")))));
+    wrap.append(TPL.addForm ? addForm(TPL.addForm.index)
+      : h("button", { class: "btn small primary", onclick: () => { TPL.addForm = { index: null }; renderBreakdown(); } }, "＋ Add a new slide"));
+    return wrap;
+  }
+
+  function addForm(index) {
+    const editing = index != null ? TPL.run.slides.added[index] : null;
+    let chart = editing ? editing.chart_type : "auto";
+    const heading = h("input", { placeholder: "e.g. Incidents by priority", maxlength: "120" });
+    const desc = h("textarea", { rows: "4", placeholder: "In plain words: what should it show, and what do you expect from it? e.g. “How many incidents did we get each day this week, split by priority? Point out the busiest day.”" });
+    heading.value = editing ? editing.heading : ""; desc.value = editing ? editing.description : "";
+    const chips = h("div", { class: "chips", role: "radiogroup", "aria-label": "Chart type" });
+    const paint = () => chips.querySelectorAll(".chip").forEach(c => { c.classList.toggle("on", c.dataset.v === chart); c.setAttribute("aria-checked", String(c.dataset.v === chart)); });
+    CHART_OPTIONS.forEach(([v, label, tip]) => chips.append(h("button", { type: "button", class: "chip", "data-v": v, role: "radio", title: tip, onclick: () => { chart = v; paint(); } }, label)));
+    paint();
+    const after = h("select");
+    after.add(new Option("At the end of the deck", ""));
+    ((TPL.analysis && TPL.analysis.slides) || []).forEach(s => after.add(new Option(`After slide ${s.slide} — ${s.topic}`, String(s.slide))));
+    after.value = editing && editing.after ? String(editing.after) : "";
+    const save = h("button", { class: "btn small primary", onclick: () => {
+      const spec = { ...(editing || {}), heading: heading.value, description: desc.value, chart_type: chart, after: after.value ? Number(after.value) : null };
+      const p = planCopy();
+      if (editing) p.added[index] = spec; else p.added.push(spec);
+      TPL.addForm = null;
+      savePlan(p);
+    } }, editing ? "Save changes" : "Add slide");
+    const cancel = h("button", { class: "btn small ghost", onclick: () => { TPL.addForm = null; renderBreakdown(); } }, "Cancel");
+    return h("div", { class: "add-form" },
+      h("h4", {}, editing ? "Edit this slide" : "New slide"),
+      h("label", {}, "Heading", heading),
+      h("label", {}, "What should this slide show, and what do you expect?", desc,
+        h("small", { class: "muted" }, "Claude works out which columns to use from your data. The numbers are calculated by the program, not guessed.")),
+      h("div", { class: "lbl" }, "Chart"), chips,
+      h("label", {}, "Where should it go?", after),
+      h("div", { class: "row" }, save, cancel));
   }
 
   function renderFiles() {
@@ -196,6 +269,76 @@
       h("details", {}, h("summary", { class: "muted" }, "Previous version"), tableGrid(item.old)));
   }
 
+  // ---- slides the user asked for: built content, edits, chart switch
+  async function buildOne(spec) {
+    status(`Claude is building “${spec.heading}”…`, "busy");
+    try { TPL.run = await j(`/api/template-run/new-slides/${spec.id}/build`, { method: "POST" }); status(""); } catch (err) { status(err.message, "bad"); }
+    renderAll();
+  }
+  async function editNew(id, body) {
+    TPL.run = await j(`/api/template-run/new-slides/${id}`, { method: "PUT", json: body });
+  }
+
+  function newSlidesReview() {
+    const list = TPL.run.new_slides || [];
+    if (!list.length) return null;
+    const sec = h("section", { class: "rv-slide" }, h("h3", {}, "New slides", h("span", {}, " — built from your data")));
+    list.forEach(({ spec, result }) => sec.append(newSlideCard(spec, result)));
+    return sec;
+  }
+
+  function newSlideCard(spec, res) {
+    const buildBtn = h("button", { class: "btn small " + (res && res.ok ? "ghost" : "primary"), onclick: () => buildOne(spec) }, res ? "Rebuild" : "Build this slide");
+    const rmBtn = h("button", { class: "btn small ghost", title: "Remove this new slide", onclick: () => {
+      const p = planCopy(); p.added = p.added.filter(s => s.id !== spec.id); savePlan(p); } }, "Remove");
+    const head = h("div", { class: "rv-head" }, h("strong", {}, spec.heading), h("span", { class: "pill" }, chartLabel(spec.chart_type)),
+      h("span", { class: "muted" }, "· " + placement(spec)), h("span", { class: "spacer" }), buildBtn, rmBtn);
+    if (!res) return h("div", { class: "rv-item nf" }, head, h("p", { class: "rv-nf" }, "Not built yet. It is left out of the deck until you build it."));
+    // only a genuine failure (Claude or the network), not missing data, ends up here
+    if (!res.ok) return h("div", { class: "rv-item nf" }, head, h("p", { class: "rv-nf" }, "⚠ Couldn't build this slide: " + res.reason),
+      h("div", { class: "muted" }, "Try Build again. If it keeps failing, tell me the message above."));
+
+    // data coverage: the slide is always built; this says how much of it the uploaded data actually backs
+    const coverage = res.data_status || "full";
+    if (coverage !== "full") {
+      head.insertBefore(h("span", { class: "pill warn" }, coverage === "none" ? "No data available" : "Partial data"), head.querySelector(".spacer"));
+    }
+    const coverageNote = coverage === "full" ? null : h("div", { class: "tpl-alert" },
+      h("strong", {}, coverage === "none" ? "No data available for this slide. " : "Your data only partly covers this slide. "),
+      res.data_reason || "",
+      h("div", {}, coverage === "none"
+        ? "The slide is still in the deck and says the data wasn't available; it contains no numbers. Add the data and rebuild to fill it in."
+        : "The slide uses what the data has and states what is missing. Add the missing data and rebuild to complete it."));
+
+    const field = (label, el) => h("label", {}, label, el);
+    const kicker = h("input", { maxlength: "60" }), headline = h("input", { maxlength: "120" });
+    const bullets = h("textarea", { rows: String(Math.max(3, res.bullets.length)) });
+    kicker.value = res.kicker; headline.value = res.headline; bullets.value = res.bullets.join("\n");
+    const save = (body) => async () => { try { await editNew(spec.id, body()); status("Saved"); } catch (err) { status(err.message, "bad"); } };
+    kicker.onchange = save(() => ({ kicker: kicker.value }));
+    headline.onchange = save(() => ({ headline: headline.value }));
+    bullets.onchange = save(() => ({ bullets: bullets.value.split("\n") }));
+
+    const typeSel = h("select");
+    CHART_OPTIONS.filter(o => o[0] !== "auto").forEach(([v, label]) => typeSel.add(new Option(label, v)));
+    typeSel.value = res.chart ? res.chart.type : "none";
+    typeSel.disabled = !res.chart_data;
+    typeSel.onchange = async () => {
+      try { await editNew(spec.id, { chart_type: typeSel.value }); renderAll(); } catch (err) { status(err.message, "bad"); renderAll(); }
+    };
+    const notes = [...(res.problems || [])];
+    if (res.unverified) notes.push("These numbers were read from the text of your file, not calculated from a spreadsheet, so please check them.");
+
+    return h("div", { class: "rv-item" }, head, coverageNote,
+      h("div", { class: "rv-cols" }, h("div", { class: "rv-col" }, field("Section label", kicker), field("Headline", headline), field("Points (one per line)", bullets)),
+        h("div", { class: "rv-col" }, field("Chart type", typeSel), res.chart ? chartGrid(res.chart, res.chart)
+          : h("div", { class: "muted" }, res.chart_data ? "No chart on this slide." : "This slide has no chart."))),
+      notes.length ? h("div", { class: "tpl-alert" }, h("ul", {}, ...notes.map(n => h("li", {}, n)))) : null,
+      res.derivation ? h("div", { class: "muted" }, "How this was worked out: " + res.derivation) : null,
+      (res.computed || []).length ? h("details", {}, h("summary", { class: "muted" }, "Tables the program calculated"),
+        h("ul", {}, ...res.computed.map(t => h("li", {}, `${t.description} — ${t.rows_used} rows used${t.rows_skipped ? `, ${t.rows_skipped} skipped (unusable values)` : ""}`)))) : null);
+  }
+
   function renderReview() {
     const step = $("#tplStep3"), run = TPL.run;
     step.hidden = !(run && run.has_plan);
@@ -208,6 +351,12 @@
     if (notes.length) warn.append(h("div", { class: "tpl-alert" }, h("strong", {}, "Please check"), h("ul", {}, ...notes.map(n => h("li", {}, n)))));
 
     const box = clear($("#tplReview"));
+    const fresh = newSlidesReview();
+    if (fresh) box.append(fresh);
+    if (run.slides.removed.length) {
+      const names = run.slides.removed.map(n => `${n}${topics()[n] ? " (" + topics()[n] + ")" : ""}`);
+      box.append(h("p", { class: "rv-unchanged" }, `Left out of the deck: slide${names.length > 1 ? "s" : ""} ${names.join(", ")}.`));
+    }
     const untouched = [];
     run.review.forEach(s => {
       if (!s.items.length) { untouched.push(s.slide); return; }

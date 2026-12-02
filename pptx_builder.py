@@ -22,7 +22,7 @@ from PIL import Image
 from pptx import Presentation
 from pptx.chart.data import CategoryChartData
 from pptx.dml.color import RGBColor
-from pptx.enum.chart import XL_CHART_TYPE, XL_LEGEND_POSITION
+from pptx.enum.chart import XL_CHART_TYPE, XL_LABEL_POSITION, XL_LEGEND_POSITION
 from pptx.enum.shapes import MSO_SHAPE
 from pptx.enum.text import MSO_ANCHOR, PP_ALIGN
 from pptx.oxml.ns import qn
@@ -149,7 +149,7 @@ def build(template_name: str, report: dict) -> io.BytesIO:
     if not path.exists():
         raise FileNotFoundError(f"Template not found: {template_name}")
     prs = Presentation(path)
-    if not _has_placeholder_layout(prs) and len(prs.slides) >= 2:
+    if is_designed_deck(prs):
         _build_designed_deck(prs, report)
     else:
         _build_with_layouts(prs, report)
@@ -187,55 +187,60 @@ def _build_with_layouts(prs, report):
             ph.text = _period_text(report)
 
     content_layout = _layout(prs)
-    sw, sh = prs.slide_width, prs.slide_height
-
     for slide_data in report["slides"]:
         if not slide_data["bullets"]:
             continue
-        s = prs.slides.add_slide(content_layout)
-        headline = (slide_data.get("headline") or "").strip()
-        style = _slide_style(slide_data)
-        # with a style reference the slide shows the headline when there is one (it is the designed title)
-        title_text = (headline if style and headline else slide_data["title"]) or "Update"
-        if s.shapes.title is not None:
-            s.shapes.title.text = title_text
-        body = _body_placeholder(s)
-        images = slide_data["images"]
-        chart = slide_data.get("chart")
+        _add_layout_slide(prs, slide_data, report["date"], content_layout)
 
-        if style:
-            # remember where the template wants the body, then replace the placeholder with our own layout
-            if body is not None:
-                area = (body.left, body.top, body.width, body.height or int(sh * 0.65))
-                body._element.getparent().remove(body._element)
-            else:
-                area = (int(sw * 0.07), int(sh * 0.28), int(sw * 0.86), int(sh * 0.62))
-            _set_background(s, style["background"])
-            if s.shapes.title is not None:
-                _color_runs(s.shapes.title, _rgb(style["title_color"]))
-                _align(s.shapes.title, style["title_align"])
-            _compose(s, report["date"], slide_data, area, style)
-            continue
 
+def _add_layout_slide(prs, slide_data, day, content_layout):
+    """Add one content slide built on a 'title + body' layout (bullets left, chart/images right)."""
+    sw, sh = prs.slide_width, prs.slide_height
+    s = prs.slides.add_slide(content_layout)
+    headline = (slide_data.get("headline") or "").strip()
+    style = _slide_style(slide_data)
+    # with a style reference the slide shows the headline when there is one (it is the designed title)
+    title_text = (headline if style and headline else slide_data["title"]) or "Update"
+    if s.shapes.title is not None:
+        s.shapes.title.text = title_text
+    body = _body_placeholder(s)
+    images = slide_data["images"]
+    chart = slide_data.get("chart")
+
+    if style:
+        # remember where the template wants the body, then replace the placeholder with our own layout
         if body is not None:
-            # A placeholder inherits its position from the layout. Setting only `width` makes python-pptx
-            # create an xfrm with height 0, so read the inherited box first and write all four values back.
-            left, top, width, height = body.left, body.top, body.width, body.height
-            if not height:
-                height = int(sh * 0.65)
-            if images or chart:  # leave the right ~40% free for the chart / pictures
-                width = min(width, int(sw * 0.52))
-            body.left, body.top, body.width, body.height = left, top, width, height
-            tf = body.text_frame
-            tf.clear()
-            tf.word_wrap = True
-            for i, b in enumerate(slide_data["bullets"]):
-                p = tf.paragraphs[0] if i == 0 else tf.add_paragraph()
-                p.text = b
-                p.font.size = Pt(18 if len(slide_data["bullets"]) <= 6 else 15)
+            area = (body.left, body.top, body.width, body.height or int(sh * 0.65))
+            body._element.getparent().remove(body._element)
+        else:
+            area = (int(sw * 0.07), int(sh * 0.28), int(sw * 0.86), int(sh * 0.62))
+        _set_background(s, style["background"])
+        if s.shapes.title is not None:
+            _color_runs(s.shapes.title, _rgb(style["title_color"]))
+            _align(s.shapes.title, style["title_align"])
+        _compose(s, day, slide_data, area, style)
+        return s
 
-        if images or chart:
-            _place_right_column(s, report["date"], chart, images, body, sw, sh)
+    if body is not None:
+        # A placeholder inherits its position from the layout. Setting only `width` makes python-pptx
+        # create an xfrm with height 0, so read the inherited box first and write all four values back.
+        left, top, width, height = body.left, body.top, body.width, body.height
+        if not height:
+            height = int(sh * 0.65)
+        if images or chart:  # leave the right ~40% free for the chart / pictures
+            width = min(width, int(sw * 0.52))
+        body.left, body.top, body.width, body.height = left, top, width, height
+        tf = body.text_frame
+        tf.clear()
+        tf.word_wrap = True
+        for i, b in enumerate(slide_data["bullets"]):
+            p = tf.paragraphs[0] if i == 0 else tf.add_paragraph()
+            p.text = b
+            p.font.size = Pt(18 if len(slide_data["bullets"]) <= 6 else 15)
+
+    if images or chart:
+        _place_right_column(s, day, chart, images, body, sw, sh)
+    return s
 
 
 def _place_right_column(slide, day, chart, images, body, sw, sh):
@@ -416,53 +421,44 @@ def _compose(slide, day, sd, area, style):
                      label_color=accent, caption=True, horizontal=horizontal, text_color=text_color)
 
 
-def _build_designed_deck(prs, report):
-    slides = list(prs.slides)
-    cover = slides[0]
-    ref = next((s for s in slides[1:] if set(CHROME) <= set(_by_name(s))), None)
-    if ref is None:
-        raise ValueError("This template has no content slide containing the shapes "
-                         + ", ".join(CHROME) + ", so new slides can't be styled from it.")
-    ref_shapes = _by_name(ref)
-    chrome = [copy.deepcopy(ref_shapes[n]._element) for n in CHROME]
+def is_designed_deck(prs) -> bool:
+    """A finished report built from positioned shapes on a blank layout (no title/body placeholders)."""
+    return not _has_placeholder_layout(prs) and len(prs.slides) >= 2
 
-    # content area = between the headline and the footer rule, inside the headline's left/right edges
-    t, rule = ref_shapes["Title"], ref_shapes["Footer rule"]
-    area_left, area_w = t.left, t.width
-    area_top = t.top + t.height + int(0.22 * IN)
-    area_h = rule.top - int(0.12 * IN) - area_top
 
-    body_color = _first_run_rgb(_by_name(cover).get("Title", ref_shapes["Title"])) or RGBColor.from_string("1B2B33")
-    brand = [c for c in (_first_run_rgb(ref_shapes["Title"]), _first_run_rgb(ref_shapes["Kicker"]),
-                         _first_run_rgb(ref_shapes["Footer"])) if c is not None]
-    palette = brand + [RGBColor.from_string(h) for h in ("B4B8C0", "1F4E79", "7F9BA6")]
-    label_color = brand[2] if len(brand) > 2 else body_color
+class _DeckKit:
+    """What it takes to add one more content slide to a designed deck, learned from one of the deck's own content
+    slides: its header/footer shapes (copied), the free area between them, and its brand colours."""
 
-    # the template's own period text ("16 – 22 November 2026" on its cover) is replaced everywhere
-    cover_shapes = _by_name(cover)
-    old_period = cover_shapes["Date"].text_frame.text.strip() if "Date" in cover_shapes else ""
-    period = _period_text(report)
-    if "Date" in cover_shapes:
-        _set_text(cover_shapes["Date"], period)
-    title = (report.get("title") or "").strip()
-    if "Title" in cover_shapes and title and title != DEFAULT_REPORT_TITLE:
-        _set_text(cover_shapes["Title"], title)
+    def __init__(self, prs):
+        slides = list(prs.slides)
+        self.ref = next((s for s in slides[1:] if set(CHROME) <= set(_by_name(s))), None)
+        if self.ref is None:
+            raise ValueError("This template has no content slide containing the shapes "
+                             + ", ".join(CHROME) + ", so new slides can't be styled from it.")
+        ref_shapes = _by_name(self.ref)
+        self.chrome = [copy.deepcopy(ref_shapes[n]._element) for n in CHROME]
+        self.layout = self.ref.slide_layout
 
-    footer_text = ref_shapes["Footer"].text_frame.text
-    if old_period and old_period in footer_text:
-        footer_text = footer_text.replace(old_period, period)
-    elif "|" in footer_text:
-        footer_text = footer_text.rsplit("|", 1)[0] + "|  " + period
+        # content area = between the headline and the footer rule, inside the headline's left/right edges
+        t, rule = ref_shapes["Title"], ref_shapes["Footer rule"]
+        top = t.top + t.height + int(0.22 * IN)
+        self.area = (t.left, top, t.width, rule.top - int(0.12 * IN) - top)
 
-    _drop_slides(prs, keep=1)  # keep only the cover
-    layout = cover.slide_layout
-    page = 2
-    for sd in report["slides"]:
-        if not sd["bullets"]:
-            continue
+        self.body_color = (_first_run_rgb(_by_name(slides[0]).get("Title", ref_shapes["Title"]))
+                           or RGBColor.from_string("1B2B33"))
+        brand = [c for c in (_first_run_rgb(ref_shapes["Title"]), _first_run_rgb(ref_shapes["Kicker"]),
+                             _first_run_rgb(ref_shapes["Footer"])) if c is not None]
+        self.palette = brand + [RGBColor.from_string(h) for h in ("B4B8C0", "1F4E79", "7F9BA6")]
+        self.label_color = brand[2] if len(brand) > 2 else self.body_color
+        self.footer_text = ref_shapes["Footer"].text_frame.text
+
+    def add(self, prs, sd, day, page, footer_text=None):
+        """Append one slide (kicker = sd['title'], headline = sd['headline'], bullets, chart, images)."""
+        area_left, area_top, area_w, area_h = self.area
         style = _slide_style(sd)
-        s = prs.slides.add_slide(layout)
-        for el in chrome:
+        s = prs.slides.add_slide(self.layout)
+        for el in self.chrome:
             s.shapes._spTree.insert_element_before(copy.deepcopy(el), "p:extLst")
         sh = _by_name(s)
         kicker = (sd["title"] or "Update")
@@ -471,9 +467,8 @@ def _build_designed_deck(prs, report):
         _set_text(sh["Kicker"], kicker)
         headline = (sd.get("headline") or sd["title"] or "Update").strip()
         _set_text(sh["Title"], headline)
-        _set_text(sh["Footer"], footer_text)
+        _set_text(sh["Footer"], footer_text if footer_text is not None else self.footer_text)
         _set_text(sh["Page number"], str(page))
-        page += 1
 
         chart, images = sd.get("chart"), sd["images"]
         if style:
@@ -486,8 +481,8 @@ def _build_designed_deck(prs, report):
             _align(sh["Title"], style["title_align"])
             for r in sh["Title"].text_frame.paragraphs[0].runs:
                 r.font.size = Pt(_title_pt(style["title_size"], headline))
-            _compose(s, report["date"], sd, (area_left, area_top, area_w, area_h), style)
-            continue
+            _compose(s, day, sd, self.area, style)
+            return s
 
         if len(headline) > 68:  # the template's headline box is one line at 22pt
             for r in sh["Title"].text_frame.paragraphs[0].runs:
@@ -495,16 +490,60 @@ def _build_designed_deck(prs, report):
         if chart or images:
             gap = int(0.3 * IN)
             bw = int(area_w * 0.46)
-            _add_bullets(s, sd["bullets"], area_left, area_top, bw, area_h, body_color)
-            _place_stack(s, report["date"], chart, images, area_left + bw + gap, area_top,
-                         area_w - bw - gap, area_h, gap=int(0.1 * IN), palette=palette,
-                         label_color=label_color, caption=True)
+            _add_bullets(s, sd["bullets"], area_left, area_top, bw, area_h, self.body_color)
+            _place_stack(s, day, chart, images, area_left + bw + gap, area_top,
+                         area_w - bw - gap, area_h, gap=int(0.1 * IN), palette=self.palette,
+                         label_color=self.label_color, caption=True)
         else:
-            _add_bullets(s, sd["bullets"], area_left, area_top, area_w, area_h, body_color)
+            _add_bullets(s, sd["bullets"], area_left, area_top, area_w, area_h, self.body_color)
+        return s
+
+
+def append_slides(prs, slides_data: list[dict], day: str) -> list:
+    """Add content slides, in the template's own look, to the END of an open presentation (template mode).
+    Page numbers are left for the caller to renumber. Raises ValueError if the template can't be imitated."""
+    if is_designed_deck(prs):
+        kit = _DeckKit(prs)
+        return [kit.add(prs, sd, day, 0) for sd in slides_data]
+    layout = _layout(prs)
+    return [_add_layout_slide(prs, sd, day, layout) for sd in slides_data]
+
+
+def _build_designed_deck(prs, report):
+    slides = list(prs.slides)
+    cover = slides[0]
+    kit = _DeckKit(prs)   # copies what it needs now; the original content slides are dropped below
+
+    # the template's own period text ("16 – 22 November 2026" on its cover) is replaced everywhere
+    cover_shapes = _by_name(cover)
+    old_period = cover_shapes["Date"].text_frame.text.strip() if "Date" in cover_shapes else ""
+    period = _period_text(report)
+    if "Date" in cover_shapes:
+        _set_text(cover_shapes["Date"], period)
+    title = (report.get("title") or "").strip()
+    if "Title" in cover_shapes and title and title != DEFAULT_REPORT_TITLE:
+        _set_text(cover_shapes["Title"], title)
+
+    footer_text = kit.footer_text
+    if old_period and old_period in footer_text:
+        footer_text = footer_text.replace(old_period, period)
+    elif "|" in footer_text:
+        footer_text = footer_text.rsplit("|", 1)[0] + "|  " + period
+
+    _drop_slides(prs, keep=1)  # keep only the cover
+    page = 2
+    for sd in report["slides"]:
+        if not sd["bullets"]:
+            continue
+        kit.add(prs, sd, report["date"], page, footer_text)
+        page += 1
 
 
 # ---------------------------------------------------------------- charts and pictures
-_CHART_TYPES = {"bar": XL_CHART_TYPE.COLUMN_CLUSTERED, "line": XL_CHART_TYPE.LINE_MARKERS, "pie": XL_CHART_TYPE.PIE}
+_CHART_TYPES = {"bar": XL_CHART_TYPE.COLUMN_CLUSTERED, "barh": XL_CHART_TYPE.BAR_CLUSTERED,
+                "stacked": XL_CHART_TYPE.COLUMN_STACKED, "line": XL_CHART_TYPE.LINE_MARKERS,
+                "area": XL_CHART_TYPE.AREA, "pie": XL_CHART_TYPE.PIE, "doughnut": XL_CHART_TYPE.DOUGHNUT}
+_PIE_LIKE = {"pie", "doughnut"}
 
 
 def _add_chart(slide, spec, x, y, w, h, palette=None, show_title=True, text_color=None):
@@ -521,17 +560,23 @@ def _add_chart(slide, spec, x, y, w, h, palette=None, show_title=True, text_colo
         chart.chart_title.text_frame.paragraphs[0].font.size = Pt(14)
     else:
         chart.has_title = False
-    chart.has_legend = spec["type"] == "pie" or len(spec["series"]) > 1
+    chart.has_legend = spec["type"] in _PIE_LIKE or len(spec["series"]) > 1
     if chart.has_legend:
         chart.legend.position = XL_LEGEND_POSITION.BOTTOM
         chart.legend.include_in_layout = False
         chart.legend.font.size = Pt(11)
-    if spec["type"] == "pie":
+    if spec["type"] in _PIE_LIKE:
         plot = chart.plots[0]
         plot.has_data_labels = True
         plot.data_labels.font.size = Pt(11)
         plot.data_labels.show_percentage = True
         plot.data_labels.show_value = False
+        # dark slices make black labels unreadable: a pie's labels go outside the slices, a doughnut's are white
+        if spec["type"] == "pie":
+            plot.data_labels.position = XL_LABEL_POSITION.OUTSIDE_END
+        else:
+            plot.data_labels.font.color.rgb = RGBColor(0xFF, 0xFF, 0xFF)
+            plot.data_labels.font.bold = True
     else:
         chart.category_axis.tick_labels.font.size = Pt(10)
         chart.value_axis.tick_labels.font.size = Pt(10)
@@ -546,7 +591,7 @@ def _add_chart(slide, spec, x, y, w, h, palette=None, show_title=True, text_colo
 
 def _apply_palette(chart, spec, palette):
     plot = chart.plots[0]
-    if spec["type"] == "pie":
+    if spec["type"] in _PIE_LIKE:
         series = plot.series[0]
         for i in range(len(spec["categories"])):
             fill = series.points[i].format.fill

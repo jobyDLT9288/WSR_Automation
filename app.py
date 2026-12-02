@@ -17,6 +17,7 @@ load_dotenv()
 import charts  # noqa: E402
 import claude_service  # noqa: E402  (after load_dotenv so env vars are set)
 import data_profile  # noqa: E402
+import data_query  # noqa: E402
 import pptx_builder  # noqa: E402
 import tpl_engine  # noqa: E402
 import storage  # noqa: E402
@@ -440,8 +441,24 @@ def _template_path(name: str) -> Path:
     return pptx_builder.TEMPLATE_DIR / name
 
 
+def _analysis_dir() -> Path:
+    return pptx_builder.TEMPLATE_DIR / "_analysis"   # keeps the template folder itself tidy
+
+
 def _analysis_path(name: str) -> Path:
-    return pptx_builder.TEMPLATE_DIR / f"{name}.analysis.json"
+    return _analysis_dir() / f"{name}.analysis.json"
+
+
+def _migrate_analysis_files():
+    """Earlier versions saved breakdowns next to the templates. Move them into _analysis/ (never overwrites)."""
+    for old in pptx_builder.TEMPLATE_DIR.glob("*.analysis.json"):
+        dest = _analysis_dir() / old.name
+        if not dest.exists():
+            _analysis_dir().mkdir(exist_ok=True)
+            shutil.move(str(old), str(dest))
+
+
+_migrate_analysis_files()
 
 
 def _load_analysis(name: str):
@@ -513,6 +530,7 @@ def analyze_template(name):
         return mapped
     stored = {"hash": tpl_engine.file_hash(path), "analyzed_at": datetime.now().isoformat(timespec="seconds"),
               "analysis": analysis}
+    _analysis_dir().mkdir(exist_ok=True)
     _analysis_path(name).write_text(json.dumps(stored, indent=2, ensure_ascii=False), encoding="utf-8")
     return jsonify(status="ready", analysis=analysis, analyzed_at=stored["analyzed_at"])
 
@@ -524,12 +542,21 @@ def _run_path(day: str) -> Path:
     return d / f"{day}.json"
 
 
+def _run_files_dir(day: str) -> Path:
+    """The original uploaded files (the query engine needs the real spreadsheets, not only their text)."""
+    d = _run_path(day).parent / f"{day}_files"
+    d.mkdir(exist_ok=True)
+    return d
+
+
 def _load_run(day: str) -> dict:
     p = _run_path(day)
-    if p.exists():
-        return json.loads(p.read_text(encoding="utf-8"))
-    return {"date": day, "template": None, "files": [], "period": "", "notes": "", "plan": None,
-            "not_found": [], "summary": "", "warnings": []}
+    run = json.loads(p.read_text(encoding="utf-8")) if p.exists() else {
+        "date": day, "template": None, "files": [], "period": "", "notes": "", "plan": None,
+        "not_found": [], "summary": "", "warnings": []}
+    run.setdefault("slides", {"removed": [], "added": []})   # slides the user deleted / asked to add
+    run.setdefault("new_results", {})                        # built content for each added slide, by spec id
+    return run
 
 
 def _save_run(run: dict):
@@ -549,8 +576,11 @@ def _review(run: dict):
     stored = _load_analysis(run["template"])
     topics = {s["slide"]: s["topic"] for s in stored["analysis"]["slides"]} if stored else {}
     missing = {n["id"]: n["what"] for n in run["not_found"]}
+    removed = set(run["slides"]["removed"])
     slides = []
     for s in inv:
+        if s["slide"] in removed:   # the user dropped this slide: nothing to review
+            continue
         items = []
         for e in s["elements"]:
             new = (run["plan"].get(e["kind"]) or {}).get(e["id"])
@@ -568,7 +598,8 @@ def _run_view(run: dict) -> dict:
     return {"template": run["template"], "period": run["period"], "notes": run["notes"],
             "files": [{k: f[k] for k in ("name", "chars", "warning")} for f in run["files"]],
             "has_plan": run["plan"] is not None, "summary": run["summary"], "warnings": run["warnings"],
-            "review": _review(run)}
+            "review": _review(run), "slides": run["slides"],
+            "new_slides": [{"spec": s, "result": run["new_results"].get(s["id"])} for s in run["slides"]["added"]]}
 
 
 @app.get("/api/template-run")
@@ -583,7 +614,9 @@ def update_template_run():
     if "template" in body and body["template"] != run["template"]:
         if body["template"]:
             _template_path(body["template"])
-        run.update(template=body["template"] or None, plan=None, not_found=[], summary="", warnings=[])
+        # a different template has different slides: the slide choices and everything built so far no longer apply
+        run.update(template=body["template"] or None, plan=None, not_found=[], summary="", warnings=[],
+                   slides={"removed": [], "added": []}, new_results={})
     for key in ("period", "notes"):
         if key in body:
             run[key] = str(body[key]).strip() if key == "period" else str(body[key])
@@ -610,16 +643,19 @@ def add_run_files():
     if not uploads:
         abort(400, "No file")
     for f in uploads:
+        fname = f.filename or "data"
         data = f.read()
-        text, warning = _extract_with_warning(f.filename, data)
+        text, warning = _extract_with_warning(fname, data)
         try:
-            prof = data_profile.profile(f.filename, data)
+            prof = data_profile.profile(fname, data)
         except Exception:  # statistics are a bonus; never block the upload on them
             prof = ""
-        entry = {"name": secure_filename(f.filename) or "data", "chars": len(text), "warning": warning,
+        # keep the extension even if the rest of the name is all unsafe characters: it decides how the file is read
+        entry = {"name": secure_filename(fname) or "data" + Path(fname).suffix, "chars": len(text), "warning": warning,
                  "text": text, "profile": prof}
+        (_run_files_dir(run["date"]) / entry["name"]).write_bytes(data)
         run["files"] = [x for x in run["files"] if x["name"] != entry["name"]] + [entry]
-    run.update(plan=None, not_found=[], summary="", warnings=[])  # new data: any earlier fill is out of date
+    run.update(plan=None, not_found=[], summary="", warnings=[], new_results={})  # new data: earlier results are stale
     _save_run(run)
     return jsonify(_run_view(run))
 
@@ -628,7 +664,8 @@ def add_run_files():
 def remove_run_file(name):
     run = _load_run(_day())
     run["files"] = [f for f in run["files"] if f["name"] != name]
-    run.update(plan=None, not_found=[], summary="", warnings=[])
+    (_run_files_dir(run["date"]) / Path(name).name).unlink(missing_ok=True)
+    run.update(plan=None, not_found=[], summary="", warnings=[], new_results={})
     _save_run(run)
     return jsonify(_run_view(run))
 
@@ -645,6 +682,133 @@ def _plan_from_claude(raw: dict) -> dict:
             "table": pick("table_updates", "rows")}
 
 
+def _run_texts(run: dict):
+    data_text = "\n\n".join(f"=== File: {f['name']} ===\n{f['text']}" for f in run["files"])
+    profile_text = "\n\n".join(f"[{f['name']}]\n{f['profile']}" for f in run["files"] if f["profile"])
+    return data_text, profile_text
+
+
+def _slide_count(run: dict) -> int:
+    return len(Presentation(_template_path(run["template"])).slides)
+
+
+def _style_examples(inv: list[dict]) -> list[str]:
+    """The deck's own section labels and headlines, so new slides are worded the same way."""
+    out = []
+    for s in inv:
+        for e in s["elements"]:
+            if e["kind"] == "text" and e["name"].lower() in {"kicker", "title"} and e["paragraphs"]:
+                text = "".join(e["paragraphs"][0]).strip()
+                if text and text not in out:
+                    out.append(text)
+    return out
+
+
+def _compose_new_slides(run: dict, specs: list[dict]) -> dict:
+    """Build the content of the requested slides. Returns {spec id: result}. A result is
+    {"ok": False, "reason": ...} or {"ok": True, kicker, headline, bullets, chart, chart_data, derivation, ...}.
+
+    Claude plans the queries, the program runs them exactly, then Claude writes the text from the computed tables."""
+    day = run["date"]
+    data_text, profile_text = _run_texts(run)
+    files = {}
+    for f in run["files"]:
+        p = _run_files_dir(day) / f["name"]
+        if p.exists():
+            try:
+                files[f["name"]] = data_query.load_tables(p)
+            except Exception:  # an unreadable workbook just means no queries against it
+                files[f["name"]] = {}
+    plans = {p["id"]: p for p in claude_service.plan_new_slides(specs, data_text, profile_text, run["period"], run["notes"])}
+
+    results, staged, items = {}, {}, []
+    for spec in specs:
+        plan = plans.get(spec["id"])
+        if plan is None:
+            results[spec["id"]] = {"ok": False, "reason": "Claude didn't plan this slide. Try again."}
+            continue
+        # A slide is ALWAYS built. Missing data only changes what it says: from what the data does contain, plus a
+        # plain statement of what is missing (or, with nothing usable, a slide that says no data was available).
+        reason = (plan.get("reason") or "").strip()
+        computed, problems = [], []
+        if plan.get("status") != "no_data":
+            for q in plan.get("queries") or []:
+                try:
+                    computed.append(data_query.run_query(files, q))
+                except data_query.QueryError as e:
+                    problems.append(f"The '{q.get('label') or 'query'}' table couldn't be computed: {e}")
+        chart_table = next((t for t in computed if t["label"] == plan.get("chart_query")), None)
+        unverified = False
+        manual = plan.get("manual_table") or {}
+        if (plan.get("status") != "no_data" and chart_table is None and plan.get("chart_type") != "none"
+                and manual.get("categories") and manual.get("series")):
+            chart_table = {"label": "table from text", "categories": manual["categories"], "series": manual["series"],
+                           "rows_used": 0, "rows_skipped": 0,
+                           "description": "Read from the text of the uploaded file (not computed by the program)"}
+            computed.append(chart_table)
+            unverified = True
+        if not computed:
+            data_status = "none"
+            reason = reason or ("The numbers for this slide couldn't be calculated from the uploaded data."
+                                if problems else "Nothing in the uploaded data relates to this slide.")
+        elif plan.get("status") == "ok" and not problems:
+            data_status = "full"
+        else:
+            data_status = "partial"
+            reason = reason or " ".join(problems)
+        staged[spec["id"]] = {"plan": plan, "chart_table": chart_table, "unverified": unverified, "problems": problems,
+                              "computed": computed, "data_status": data_status, "reason": reason}
+        items.append({"spec": spec, "tables": computed, "problems": problems,
+                      "data_status": "complete" if data_status == "full" else data_status, "data_reason": reason})
+
+    written = {w.get("id"): w for w in claude_service.write_new_slides(items, _style_examples(_current_inventory(run)), run["period"])} if items else {}
+    for spec in specs:
+        st = staged.get(spec["id"])
+        if st is None:
+            continue
+        w = written.get(spec["id"])
+        if w is None:
+            results[spec["id"]] = {"ok": False, "reason": "Claude didn't write this slide. Try again."}
+            continue
+        plan, table, problems = st["plan"], st["chart_table"], list(st["problems"])
+        chart = chart_data = None
+        if table is not None:
+            chart_data = {"categories": table["categories"], "series": table["series"]}
+            if plan.get("chart_type") != "none":
+                chart = charts.validate({"type": plan["chart_type"], "title": plan.get("chart_title") or spec["heading"],
+                                         "y_label": plan.get("y_label", ""), **chart_data})
+                if chart is None:
+                    problems.append(f"The data couldn't be drawn as a {plan['chart_type']} chart "
+                                    "(for example too many categories); the slide has no chart.")
+        results[spec["id"]] = {
+            "ok": True, "reason": "", "kicker": str(w.get("kicker") or spec["heading"]),
+            "headline": str(w.get("headline") or spec["heading"]),
+            "bullets": [str(b) for b in (w.get("bullets") or []) if str(b).strip()],
+            "chart": chart, "chart_data": chart_data, "chart_title": plan.get("chart_title") or spec["heading"],
+            "y_label": plan.get("y_label", ""), "derivation": str(w.get("derivation") or ""),
+            "data_status": st["data_status"], "data_reason": st["reason"],   # full | partial | none
+            "unverified": st["unverified"], "problems": problems,
+            "computed": [{k: t[k] for k in ("label", "description", "rows_used", "rows_skipped")} for t in st["computed"]],
+        }
+    return results
+
+
+def _current_inventory(run: dict) -> list[dict]:
+    return tpl_engine.inventory(Presentation(_template_path(run["template"])))
+
+
+def _compose_safely(run: dict, specs: list[dict]):
+    """_compose_new_slides, but a Claude failure becomes a per-slide 'couldn't build' result plus a warning."""
+    try:
+        return _compose_new_slides(run, specs), None
+    except Exception as e:
+        mapped = _claude_error(e)
+        if mapped is None:
+            raise
+        msg = mapped[0].get_json()["error"]
+        return {s["id"]: {"ok": False, "reason": msg} for s in specs}, f"The new slides couldn't be built: {msg}"
+
+
 @app.post("/api/template-run/fill")
 def fill_run():
     day = _day()
@@ -654,19 +818,22 @@ def fill_run():
     if not run["files"]:
         abort(400, "Upload your data file first.")
     path = _template_path(run["template"])
-    inv = tpl_engine.inventory(Presentation(path))
+    inv_all = tpl_engine.inventory(Presentation(path))
+    removed = set(run["slides"]["removed"])
+    inv = [s for s in inv_all if s["slide"] not in removed]      # slides the user dropped aren't worth refreshing
     elements = tpl_engine.element_map(inv)
     stored = _load_analysis(run["template"])
-    data_text = "\n\n".join(f"=== File: {f['name']} ===\n{f['text']}" for f in run["files"])
-    profile_text = "\n\n".join(f"[{f['name']}]\n{f['profile']}" for f in run["files"] if f["profile"])
-    try:
-        raw = claude_service.fill_template(inv, stored["analysis"] if stored else None, data_text, profile_text,
-                                           run["period"], run["notes"], day)
-    except Exception as e:
-        mapped = _claude_error(e)
-        if mapped is None:
-            raise
-        return mapped
+    data_text, profile_text = _run_texts(run)
+    raw = {}
+    if inv:
+        try:
+            raw = claude_service.fill_template(inv, stored["analysis"] if stored else None, data_text, profile_text,
+                                               run["period"], run["notes"], day)
+        except Exception as e:
+            mapped = _claude_error(e)
+            if mapped is None:
+                raise
+            return mapped
 
     proposed = _plan_from_claude(raw)
     plan = tpl_engine.validate_plan(proposed, elements)
@@ -678,6 +845,105 @@ def fill_run():
                  if isinstance(n, dict) and n.get("id") in elements and n["id"] not in
                  {i for kind in plan.values() for i in kind}]
     run.update(plan=plan, not_found=not_found, summary=str(raw.get("summary") or ""), warnings=warnings)
+
+    specs = run["slides"]["added"]
+    if specs:   # the slides the user asked for are (re)built from this period's data as part of the same run
+        results, warn = _compose_safely(run, specs)
+        run["new_results"] = results
+        if warn:
+            run["warnings"].insert(0, warn)
+    _save_run(run)
+    return jsonify(_run_view(run))
+
+
+# ---- the user's slide choices: delete slides from the template, add new ones
+CHART_CHOICES = {"auto", *claude_service.CHART_TYPES}
+
+
+def _clean_slide_plan(body: dict, n: int, previous_added: list, results: dict):
+    """Validate the slide plan from the page. Returns (plan, results kept). A new slide's built result is kept
+    only if what the user asked for (heading, description, chart type) hasn't changed."""
+    removed = sorted({i for i in (body.get("removed") or []) if isinstance(i, int) and not isinstance(i, bool) and 1 <= i <= n})
+    old = {s["id"]: s for s in previous_added}
+    added, kept = [], {}
+    for raw in body.get("added") or []:
+        heading = str(raw.get("heading") or "").strip()[:120]
+        description = str(raw.get("description") or "").strip()[:2000]
+        if not heading:
+            abort(400, "Each new slide needs a heading.")
+        if not description:
+            abort(400, f"Say what the slide “{heading}” should show and what you expect from it.")
+        chart_type = raw.get("chart_type") or "auto"
+        if chart_type not in CHART_CHOICES:
+            abort(400, f"Unknown chart type '{chart_type}'.")
+        after = raw.get("after")
+        after = after if isinstance(after, int) and not isinstance(after, bool) and 1 <= after <= n else None
+        sid = raw["id"] if isinstance(raw.get("id"), str) and raw["id"] else uuid.uuid4().hex[:8]
+        spec = {"id": sid, "heading": heading, "description": description, "chart_type": chart_type, "after": after}
+        before = old.get(sid)
+        if before and all(before[k] == spec[k] for k in ("heading", "description", "chart_type")) and sid in results:
+            kept[sid] = results[sid]
+        added.append(spec)
+    if n - len(removed) + len(added) < 1:
+        abort(400, "Keep at least one slide.")
+    return {"removed": removed, "added": added}, kept
+
+
+@app.put("/api/template-run/slides")
+def update_slide_plan():
+    """Delete slides from the template and/or describe new ones. Deleting never needs Claude; a new slide is built on
+    the next fill (or with its Build button)."""
+    run = _load_run(_day())
+    if not run["template"]:
+        abort(400, "Choose a template first.")
+    plan, kept = _clean_slide_plan(request.json or {}, _slide_count(run), run["slides"]["added"], run["new_results"])
+    run["slides"], run["new_results"] = plan, kept
+    _save_run(run)
+    return jsonify(_run_view(run))
+
+
+@app.post("/api/template-run/new-slides/<sid>/build")
+def build_one_new_slide(sid):
+    """(Re)build a single added slide from the uploaded data."""
+    run = _load_run(_day())
+    spec = next((s for s in run["slides"]["added"] if s["id"] == sid), None)
+    if spec is None:
+        abort(404, "Slide not found")
+    if not run["files"]:
+        abort(400, "Upload your data file first.")
+    results, warn = _compose_safely(run, [spec])
+    run["new_results"][sid] = results[sid]
+    if warn:
+        abort(502, warn)
+    _save_run(run)
+    return jsonify(_run_view(run))
+
+
+@app.put("/api/template-run/new-slides/<sid>")
+def edit_new_slide(sid):
+    """The user edits a built slide's text, or switches its chart type (re-drawn from the same computed data)."""
+    run = _load_run(_day())
+    res = run["new_results"].get(sid)
+    if not res or not res.get("ok"):
+        abort(400, "Build the slide first.")
+    body = request.json or {}
+    for key in ("kicker", "headline"):
+        if key in body:
+            res[key] = str(body[key]).strip()
+    if "bullets" in body:
+        res["bullets"] = [str(b).strip() for b in body["bullets"] if str(b).strip()]
+    if "chart_type" in body:
+        if body["chart_type"] == "none":
+            res["chart"] = None
+        elif body["chart_type"] in charts.TYPES and res.get("chart_data"):
+            chart = charts.validate({"type": body["chart_type"], "title": res.get("chart_title", ""),
+                                     "y_label": res.get("y_label", ""), **res["chart_data"]})
+            if chart is None:
+                abort(400, f"This data can't be drawn as a {body['chart_type']} chart (too many categories, or negative "
+                           "values for a pie).")
+            res["chart"] = chart
+        else:
+            abort(400, "That chart type isn't available for this slide.")
     _save_run(run)
     return jsonify(_run_view(run))
 
@@ -711,7 +977,20 @@ def generate_from_template():
     if not run["template"] or run["plan"] is None:
         abort(400, "Fill the template with your data first.")
     path = _template_path(run["template"])
-    buf, warnings = tpl_engine.build(path, run["plan"])
+    added, pending = [], []
+    for spec in run["slides"]["added"]:
+        res = run["new_results"].get(spec["id"])
+        if res and res.get("ok") and res["bullets"]:
+            added.append({"after": spec["after"], "slide": {"title": res["kicker"], "headline": res["headline"],
+                                                            "bullets": res["bullets"], "chart": res["chart"], "images": []}})
+        else:
+            pending.append(spec["heading"])
+    structure = {"removed": run["slides"]["removed"], "added": added}
+    try:
+        buf, warnings = tpl_engine.build(path, run["plan"], structure, run["date"])
+    except ValueError as e:   # nothing left to show, or the template can't be imitated for new slides
+        abort(400, str(e))
+    warnings += [f"The new slide “{h}” has no content yet, so it was left out." for h in pending]
     resp = send_file(buf, as_attachment=True, download_name=f"{Path(run['template']).stem}_refreshed_{run['date']}.pptx",
                      mimetype="application/vnd.openxmlformats-officedocument.presentationml.presentation")
     resp.headers["X-WSR-Warnings"] = json.dumps(warnings)  # ascii-safe JSON; the page shows them
@@ -738,6 +1017,7 @@ def generate():
 @app.errorhandler(400)
 @app.errorhandler(404)
 @app.errorhandler(409)
+@app.errorhandler(502)
 def err(e):
     return jsonify(error=getattr(e, "description", str(e))), e.code
 

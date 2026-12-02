@@ -51,6 +51,30 @@ body:not([data-mode="template"]) #tplApp { display: none; }
 .bd-static { font-size: 13px; color: var(--muted); }
 .bd-actions { display: flex; gap: 8px; align-items: center; margin-bottom: 10px; flex-wrap: wrap; }
 
+/* customising the deck */
+.bd-slide summary { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.bd-title { flex: 1; }
+.bd-slide.removed { opacity: .7; border-style: dashed; }
+.bd-slide.removed .bd-title { text-decoration: line-through; text-decoration-color: var(--muted); }
+.bd-slide.removed .bd-title span { text-decoration: none; display: inline-block; color: var(--bad); }
+.bd-rm { flex: none; }
+.added { margin-top: 18px; }
+.added-card { display: flex; gap: 12px; justify-content: space-between; align-items: flex-start; border: 1px solid var(--line);
+  border-radius: 10px; background: var(--bg); padding: 10px 14px; margin-bottom: 8px; }
+.ac-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.ac-meta { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font-size: 13px; }
+.ac-btns { display: flex; gap: 6px; flex: none; }
+.add-form { border: 2px solid var(--accent); border-radius: 12px; background: var(--card); padding: 14px 16px 16px; margin: 10px 0; }
+.add-form h4 { margin: 0 0 8px; }
+.add-form .lbl { font-size: 13px; color: var(--muted); margin: 4px 0; }
+.add-form select { width: auto; padding: 6px 8px; }
+.chips { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+.chip { font: inherit; font-size: 13px; cursor: pointer; color: var(--ink); background: var(--bg); border: 1px solid var(--line); border-radius: 99px; padding: 6px 12px; }
+.chip:hover { border-color: var(--accent); }
+.chip.on { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+.rv-item select { width: auto; padding: 5px 8px; background: var(--card); color: var(--ink); border: 1px solid var(--line); border-radius: 6px; }
+.rv-col label { display: block; margin-bottom: 8px; }
+
 .tpl-files { list-style: none; margin: 8px 0 14px; padding: 0; display: flex; flex-direction: column; gap: 6px; }
 .tpl-files li { display: flex; align-items: center; gap: 10px; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; }
 .tpl-files .nm { flex: 1; font-weight: 600; word-break: break-all; }
