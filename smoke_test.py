@@ -744,4 +744,82 @@ assert "realapp" in ids_ and (__import__("pathlib").Path("Start WSR.bat").exists
 assert c.get("/static/icon.png").status_code == 200 and b'rel="icon"' in c.get("/").data
 print("help page ok: served, header link opens it in a new tab, contents anchors resolve")
 
+# 17) first-run setup: .env prompts, package sync, connection-test messages, desktop shortcut (all in temp locations)
+import sys  # noqa: E402
+import setup_app as su  # noqa: E402
+from types import SimpleNamespace as _NS  # noqa: E402
+envdir = tmp / "envtest"; envdir.mkdir()
+def scripted(inputs, secrets):
+    it, sc = iter(inputs), iter(secrets)
+    su._input = lambda prompt="": next(it)
+    su._getpass = lambda prompt="": next(sc)
+envp = envdir / ".env"
+scripted(["1", ""], ['  "sk-ant-api03-abc"  '])                       # direct, default model, pasted with quotes/spaces
+assert su.ensure_env(path=envp) is True
+assert [l for l in envp.read_text().splitlines() if not l.startswith("#")] == ["ANTHROPIC_API_KEY=sk-ant-api03-abc"]
+scripted([], [])
+assert su.ensure_env(path=envp) is False, "an existing .env is kept without asking anything"
+envp.write_text("ANTHROPIC_API_KEY=old\nWSR_EXTRA=1\n")               # gateway; URL cleaned; hand-added settings survive
+scripted(["2", " https://gw.example.com/v1/messages/ ", "claude-sonnet-5-5"], ["sk-gateway-key"])
+assert su.ensure_env(reconfigure=True, path=envp) is True
+assert su.read_env(envp) == {"ANTHROPIC_API_KEY": "sk-gateway-key", "WSR_EXTRA": "1",
+                             "ANTHROPIC_BASE_URL": "https://gw.example.com", "CLAUDE_MODEL": "claude-sonnet-5-5"}
+scripted(["", ""], [""])                                              # reconfigure, Enter everywhere: keeps key, url, model
+envp2 = envdir / ".env2"; envp2.write_text(envp.read_text())
+scripted(["", "", ""], [""])
+su.ensure_env(reconfigure=True, path=envp2)
+assert su.read_env(envp2)["ANTHROPIC_API_KEY"] == "sk-gateway-key" and su.read_env(envp2)["ANTHROPIC_BASE_URL"] == "https://gw.example.com"
+envp3 = envdir / ".env3"                                              # option 1 with a non-sk-ant key: 'use anyway? n' asks again
+scripted(["1", "n", ""], ["gw-key-not-ant", "sk-ant-real"])
+su.ensure_env(path=envp3)
+assert su.read_env(envp3) == {"ANTHROPIC_API_KEY": "sk-ant-real"}
+envp4 = envdir / ".env4"                                              # key with a space and a bad address are re-asked
+scripted(["2", "gateway.example.com", "https://gw2.example.com", ""], ["bad key", "k2"])
+su.ensure_env(path=envp4)
+assert su.read_env(envp4) == {"ANTHROPIC_API_KEY": "k2", "ANTHROPIC_BASE_URL": "https://gw2.example.com", "CLAUDE_MODEL": "claude-sonnet-5-5"}
+assert su.clean_url('"https://x.y/v1"/') == "https://x.y" and su.clean_key(" 'abc' ") == "abc"
+print("setup .env ok: both modes, quotes/spaces/URL cleaned, saved values kept, bad input re-asked")
+
+# packages are installed only when requirements.txt changed (so a git pull that adds one is picked up on next start)
+calls = []
+real_call = su.subprocess.call
+su.subprocess.call = lambda cmd, *a, **k: (calls.append(cmd), 0)[1]
+fake_py = tmp / "fakevenv" / "Scripts" / "python.exe"
+req_ = tmp / "req.txt"; req_.write_text("flask\n")
+assert su.sync_requirements(fake_py, req_) and len(calls) == 1 and (tmp / "fakevenv" / ".requirements.sha256").exists()
+assert su.sync_requirements(fake_py, req_) and len(calls) == 1, "unchanged requirements: no reinstall"
+req_.write_text("flask\nwaitress\n")
+assert su.sync_requirements(fake_py, req_) and len(calls) == 2, "changed requirements: reinstall"
+su.subprocess.call = lambda cmd, *a, **k: 1
+req_.write_text("flask\nwaitress\nnewpkg\n")
+assert su.sync_requirements(fake_py, req_) is False, "a failed install is reported"
+su.subprocess.call = real_call
+print("setup packages ok: installs only when requirements.txt changed; failure reported")
+
+# connection-test messages
+real_run = su.subprocess.run
+for out, ok_, word in (("OK\n", True, "Connected"), ("AUTH\n", False, "rejected the key"), ("CONNECT\n", False, "Could not reach"),
+                       ("MODEL\n", False, "model name"), ("STATUS 400 bad thing\n", False, "bad thing"), ("", False, "no answer")):
+    su.subprocess.run = lambda *a, _o=out, **k: _NS(stdout=_o)
+    got = su.test_connection(python_exe="x", env=envp)
+    assert got[0] is ok_ and word in got[1], (out, got)
+su.subprocess.run = real_run
+print("setup connection test ok: OK / bad key / unreachable / bad model / other errors give plain messages")
+
+# desktop shortcut (into a temp 'desktop', never the real one)
+if sys.platform == "win32":
+    desk = tmp / "desk"; desk.mkdir()
+    su._input = lambda prompt="": "y"
+    assert su.ensure_shortcut(desktop=desk) == "created" and (desk / su.SHORTCUT_NAME).exists()
+    target_ = su._powershell("(New-Object -ComObject WScript.Shell).CreateShortcut($env:WSR_LNK).TargetPath",
+                             WSR_LNK=str(desk / su.SHORTCUT_NAME))
+    assert Path(target_).name == "Start WSR.bat"
+    assert su.ensure_shortcut(desktop=desk) == "exists", "running setup again doesn't duplicate or ask"
+    print("setup shortcut ok: created with the right target; second run leaves it alone")
+su._input, su._getpass = input, __import__("getpass").getpass
+
+bat_ = Path("Start WSR.bat").read_text(); set_ = Path("Change WSR settings.bat").read_text()
+assert "setup_app.py" in bat_ and ".env" in bat_ and "py -3" in bat_ and "run_app.py" in bat_ and "--reconfigure" in set_
+print("launcher files ok")
+
 print("ALL OK")

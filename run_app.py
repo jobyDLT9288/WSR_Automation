@@ -38,6 +38,13 @@ def main() -> int:
     ap.add_argument("--port", type=int, default=5000)
     ap.add_argument("--no-browser", action="store_true")
     args = ap.parse_args()
+    # after a git pull that added a package, install it before the app imports it (only inside a virtual environment)
+    if sys.prefix != sys.base_prefix:
+        try:
+            import setup_app
+            setup_app.sync_requirements(sys.executable)
+        except Exception as e:   # offline or pip trouble: carry on, the app may well still start
+            print(f"(Could not check for new packages: {e})")
     host, url = "127.0.0.1", f"http://127.0.0.1:{args.port}/"   # this computer only: nobody else on the network can reach it
 
     if _port_open(host, args.port):

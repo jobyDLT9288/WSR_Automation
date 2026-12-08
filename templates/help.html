@@ -50,28 +50,39 @@
       <table class="tbl">
         <tr><th>You need</th><th>Details</th></tr>
         <tr><td>Python 3.10 or newer</td><td>Check with <code>python --version</code>. The project was built and tested on Python 3.14 on Windows.</td></tr>
-        <tr><td>The project's packages</td><td>Installed once into the project's <code>.venv</code> folder from <code>requirements.txt</code> (Flask, anthropic, python-pptx, python-docx, openpyxl, pypdf, pillow, python-dotenv).</td></tr>
+        <tr><td>The project's packages</td><td>Installed for you into the project's private <code>.venv</code> folder the first time you start (Flask, waitress, anthropic, python-pptx, python-docx, openpyxl, pypdf, pillow, python-dotenv).</td></tr>
         <tr><td>Access to Claude</td><td>An API key. Either an Anthropic key (starts <code>sk-ant-</code>), or a key plus a base URL from your company's AI gateway.</td></tr>
-        <tr><td>A <code>.env</code> file</td><td>Next to <code>app.py</code>, holding your key (see below). It is private and is never uploaded to GitHub.</td></tr>
+        <tr><td>A <code>.env</code> file</td><td>Created for you by the first-run setup, next to <code>app.py</code>, holding your key. It is private and never uploaded to GitHub.</td></tr>
         <tr><td>A modern browser</td><td>Edge or Chrome. The app opens at <code>http://127.0.0.1:5000</code>.</td></tr>
         <tr><td>Microsoft Excel and PowerPoint</td><td>To fill the data workbook and to open the finished deck. The app itself doesn't need them to run.</td></tr>
         <tr><td>Internet access</td><td>Only to reach Claude. Everything else runs on your computer.</td></tr>
       </table>
 
-      <h3>One-time setup</h3>
+      <h3>One-time setup (automatic)</h3>
+      <p>On a fresh copy of the project (for example after <code>git clone</code>), just <strong>double-click <code>Start WSR.bat</code></strong>. The first time, it:</p>
       <ol>
-        <li>Open a terminal in the <code>WSR_Automation</code> folder.</li>
-        <li>Create the environment and install packages:
-<pre>python -m venv .venv
+        <li>checks you have Python 3.10 or newer (and tells you where to get it if not);</li>
+        <li>creates the project's private environment and installs the packages (about a minute, needs internet);</li>
+        <li><strong>asks for your Claude details once</strong>: Anthropic key, or company gateway address + key + model. The key is hidden as you type, and is saved in the private <code>.env</code> file;</li>
+        <li>offers to <strong>test the connection</strong> with one tiny request, and lets you re-enter the details if it fails;</li>
+        <li>offers to <strong>put a "WSR Automation" icon on your Desktop</strong>;</li>
+        <li>starts the app and opens your browser.</li>
+      </ol>
+      <p>After that, starting is one double-click. If you later pull an update that needs a new package, it is installed automatically on the next start. To change the key, gateway or model, double-click <strong><code>Change WSR settings.bat</code></strong>, then restart the app.</p>
+      <details><summary>Doing the setup by hand instead</summary>
+        <ol>
+          <li>Open a terminal in the <code>WSR_Automation</code> folder.</li>
+          <li><pre>python -m venv .venv
 .\.venv\Scripts\pip install -r requirements.txt</pre></li>
-        <li>Create a file named exactly <code>.env</code> (not <code>.env.txt</code>) next to <code>app.py</code>:
+          <li>Create a file named exactly <code>.env</code> (not <code>.env.txt</code>) next to <code>app.py</code>:
 <pre>ANTHROPIC_API_KEY=your-key-here
 # Only if your company gives you a gateway address:
 ANTHROPIC_BASE_URL=https://your-gateway-address
 # Optional: which Claude model to use (default claude-opus-5-5):
 CLAUDE_MODEL=claude-sonnet-5-5</pre>
           One setting per line, <strong>no quotes</strong>, no spaces around <code>=</code>, no comment after a value.</li>
-      </ol>
+        </ol>
+      </details>
       <div class="callout warn"><strong>Key tips.</strong> Anthropic keys start with <code>sk-ant-</code>. If your key starts differently it is probably a gateway key, so you also need <code>ANTHROPIC_BASE_URL</code> (the API address, not the website you log into) and the exact model name the gateway allows. If your gateway wants the key as a bearer token, name it <code>ANTHROPIC_AUTH_TOKEN</code> instead (don't set both). When a base URL is set the app automatically uses simpler requests that gateways accept.</div>
     </section>
 
@@ -85,7 +96,7 @@ CLAUDE_MODEL=claude-sonnet-5-5</pre>
     <section id="realapp">
       <h2>Use it like a real app</h2>
       <ul>
-        <li><strong>Double-click the <em>WSR Automation</em> icon</strong> on your Desktop (or <code>Start WSR.bat</code> in the project folder). A small window opens, and your browser opens the app. Closing that window stops the app. Clicking the icon again while it is running just opens the browser.</li>
+        <li><strong>Double-click the <em>WSR Automation</em> icon</strong> on your Desktop (or <code>Start WSR.bat</code> in the project folder; on a new copy this also does the one-time setup). A small window opens, and your browser opens the app. Closing that window stops the app. Clicking the icon again while it is running just opens the browser.</li>
         <li><strong>The address</strong> is <code>http://127.0.0.1:5000</code> (also <code>http://localhost:5000</code>). Bookmark it. It only works while the app is running.</li>
         <li><strong>Install it as a browser app (optional):</strong> with the app open in Edge, choose <em>⋯ &gt; Apps &gt; Install this site as an app</em>. It then gets its own window and Start-menu entry, but the launcher still needs to be running.</li>
         <li><strong>Start it when you sign in (optional):</strong> press <kbd>Win</kbd>+<kbd>R</kbd>, type <code>shell:startup</code>, and copy the Desktop icon into that folder.</li>
@@ -225,6 +236,9 @@ CLAUDE_MODEL=claude-sonnet-5-5</pre>
       <h2>Troubleshooting</h2>
       <table class="tbl">
         <tr><th>What you see</th><th>What to do</th></tr>
+        <tr><td>"Python 3.10 or newer was not found"</td><td>Install Python from python.org and tick <em>Add python.exe to PATH</em>, then double-click <code>Start WSR.bat</code> again.</td></tr>
+        <tr><td>"The package install failed"</td><td>Setup needs internet (or your company proxy) to download packages. Fix the connection and double-click <code>Start WSR.bat</code> again; it carries on where it stopped.</td></tr>
+        <tr><td>Need to change the key, gateway or model</td><td>Double-click <code>Change WSR settings.bat</code>, then restart the app.</td></tr>
         <tr><td>"No ANTHROPIC_API_KEY found"</td><td>Create <code>.env</code> next to <code>app.py</code> with your key, then restart the app.</td></tr>
         <tr><td>"The server at … rejected the key (401)"</td><td>The key or <code>ANTHROPIC_BASE_URL</code> is wrong. The message shows which server was contacted. Try <code>ANTHROPIC_AUTH_TOKEN</code> instead of the key name if your gateway uses bearer tokens.</td></tr>
         <tr><td>A "model not found" / 400 error</td><td>Set <code>CLAUDE_MODEL</code> to the exact name your gateway allows.</td></tr>

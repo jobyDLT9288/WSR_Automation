@@ -2,7 +2,10 @@
 
 Flask app that builds a Weekly Status Report PowerPoint slide by slide, with Claude helping on each slide.
 
-## Setup
+## Getting started
+Double-click **`Start WSR.bat`**. On a fresh clone it sets everything up (checks Python, creates `.venv`, installs `requirements.txt`, asks once for your Claude key / gateway and tests it, offers a Desktop icon) and then starts the app and opens your browser. Later starts are one double-click; new packages after a `git pull` are installed automatically. `Change WSR settings.bat` re-enters the key. `python run_app.py` does the same from a terminal (`--port`, `--no-browser`); `python app.py` is the auto-reloading development server.
+
+## Setup by hand
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\pip install -r requirements.txt
