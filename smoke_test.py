@@ -729,4 +729,17 @@ if deck_tpl:
     pptx_builder.TEMPLATE_DIR = real_dir
     print("fill ok: slide-analysis needs + the user's instructions + the workbook Index all reach Claude; instructions survive re-analysis")
 
+# 16) help page: served, linked from the app's header, and its anchors/links all resolve
+hp = c.get("/help"); assert hp.status_code == 200
+body_ = hp.data.decode("utf-8")
+import re as _re
+ids_ = set(_re.findall(r'<section id="([^"]+)"', body_))
+links_ = set(_re.findall(r'href="#([^"]+)"', body_))
+assert links_ and links_ <= ids_, f"broken contents links: {links_ - ids_}"
+assert 'href="/"' in body_ and "ANTHROPIC_API_KEY" in body_ and "Data_Feed_Templates" in body_
+home = c.get("/").data.decode("utf-8")
+assert 'id="helpLink"' in home and 'href="/help"' in home and 'target="_blank"' in home
+assert c.get("/static/help.css").status_code == 200
+print("help page ok: served, header link opens it in a new tab, contents anchors resolve")
+
 print("ALL OK")

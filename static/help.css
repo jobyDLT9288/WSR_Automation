@@ -1,0 +1,28 @@
+body.help { overflow: auto; display: block; }
+body.help header { position: sticky; top: 0; z-index: 5; }
+.help-layout { display: flex; gap: 28px; max-width: 1180px; margin: 0 auto; padding: 22px 20px 40px; align-items: flex-start; }
+.toc { position: sticky; top: 70px; flex: 0 0 210px; display: flex; flex-direction: column; gap: 2px; font-size: 14px; }
+.toc strong { margin-bottom: 6px; }
+.toc a { color: var(--ink); text-decoration: none; padding: 5px 10px; border-radius: 8px; }
+.toc a:hover { background: var(--card); color: var(--accent); }
+.doc { flex: 1; min-width: 0; line-height: 1.6; }
+.doc section { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 6px 24px 18px; margin-bottom: 16px; scroll-margin-top: 70px; }
+.doc h2 { font-size: 22px; margin: 18px 0 8px; }
+.doc h3 { font-size: 16px; margin: 18px 0 4px; }
+.doc p, .doc li { margin: 6px 0; }
+.doc ul, .doc ol { padding-left: 22px; }
+.doc a { color: var(--accent); }
+code, kbd { font: 13px ui-monospace, Consolas, monospace; background: var(--bg); border: 1px solid var(--line); border-radius: 5px; padding: 1px 6px; }
+kbd { border-bottom-width: 2px; }
+pre { background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; overflow-x: auto; font: 13px/1.5 ui-monospace, Consolas, monospace; margin: 8px 0; }
+.tbl { border-collapse: collapse; width: 100%; font-size: 14px; margin: 10px 0; }
+.tbl th, .tbl td { border: 1px solid var(--line); padding: 8px 12px; text-align: left; vertical-align: top; }
+.tbl th { background: var(--bg); }
+.tbl td:first-child { white-space: nowrap; font-weight: 600; }
+.tbl td:first-child code { font-weight: 400; }
+.callout { background: color-mix(in srgb, var(--accent) 10%, var(--card)); border-left: 4px solid var(--accent); border-radius: 8px; padding: 10px 14px; margin: 12px 0; }
+.callout.warn { background: color-mix(in srgb, #ca8a04 12%, var(--card)); border-left-color: #ca8a04; }
+dt { font-weight: 600; margin-top: 12px; }
+dd { margin: 2px 0 0; color: var(--muted); }
+.foot { text-align: center; margin-top: 20px; }
+@media (max-width: 860px) { .help-layout { flex-direction: column; } .toc { position: static; flex-direction: row; flex-wrap: wrap; flex: none; } .tbl td:first-child { white-space: normal; } }

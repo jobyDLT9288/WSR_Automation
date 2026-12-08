@@ -141,3 +141,5 @@ footer { display: flex; align-items: center; gap: 10px; padding: 12px 20px; back
 .status { flex: 1; color: var(--muted); font-size: 13px; }
 
 @media (max-width: 800px) { .slide { flex-direction: column; } .col.left, .col.right { flex: none; } }
+
+a.btn { text-decoration: none; display: inline-block; }

@@ -133,6 +133,11 @@ def index():
     return render_template("index.html")
 
 
+@app.get("/help")
+def help_page():
+    return render_template("help.html")
+
+
 @app.get("/uploads/<day>/<path:filename>")
 def uploads(day, filename):
     try:

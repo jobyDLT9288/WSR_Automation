@@ -1,0 +1,245 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Help · WSR Automation</title>
+<link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='help.css') }}">
+</head>
+<body class="help">
+<header>
+  <h1>WSR Automation <span class="muted">· How to use</span></h1>
+  <span class="header-right"><a class="btn small primary" href="/">← Back to the app</a></span>
+</header>
+
+<div class="help-layout">
+  <nav class="toc" aria-label="Contents">
+    <strong>Contents</strong>
+    <a href="#what">What this app does</a>
+    <a href="#before">Before you start</a>
+    <a href="#start">Starting the app</a>
+    <a href="#modes">The two modes</a>
+    <a href="#manual">Semi-automatic mode</a>
+    <a href="#template">Template mode</a>
+    <a href="#feed">The weekly data workbook</a>
+    <a href="#customise">Add or remove slides</a>
+    <a href="#claude">What Claude does (and doesn't)</a>
+    <a href="#files">Where things are stored</a>
+    <a href="#trouble">Troubleshooting</a>
+    <a href="#faq">Quick answers</a>
+  </nav>
+
+  <main class="doc">
+
+    <section id="what">
+      <h2>What this app does</h2>
+      <p>WSR Automation builds the Weekly Status Report PowerPoint. You give it your data; <strong>Claude</strong> (Anthropic's AI) helps write the slide text and chooses how to show it; the app puts the result into a <code>.pptx</code> you download.</p>
+      <p>There are two ways to work, chosen on the first screen:</p>
+      <ul>
+        <li><strong>Semi-automatic</strong>: you build the report slide by slide and shape each one with Claude.</li>
+        <li><strong>Template</strong>: you pick a finished deck, upload one workbook of this week's data, and the app refreshes the text, numbers and charts while the design stays exactly the same.</li>
+      </ul>
+      <div class="callout">Numbers on slides in Template mode are <strong>counted by the program</strong> from your spreadsheet, not guessed by the AI. Claude decides <em>what</em> to count and writes the wording. Always check the review screen before downloading.</div>
+    </section>
+
+    <section id="before">
+      <h2>Before you start (prerequisites)</h2>
+      <table class="tbl">
+        <tr><th>You need</th><th>Details</th></tr>
+        <tr><td>Python 3.10 or newer</td><td>Check with <code>python --version</code>. The project was built and tested on Python 3.14 on Windows.</td></tr>
+        <tr><td>The project's packages</td><td>Installed once into the project's <code>.venv</code> folder from <code>requirements.txt</code> (Flask, anthropic, python-pptx, python-docx, openpyxl, pypdf, pillow, python-dotenv).</td></tr>
+        <tr><td>Access to Claude</td><td>An API key. Either an Anthropic key (starts <code>sk-ant-</code>), or a key plus a base URL from your company's AI gateway.</td></tr>
+        <tr><td>A <code>.env</code> file</td><td>Next to <code>app.py</code>, holding your key (see below). It is private and is never uploaded to GitHub.</td></tr>
+        <tr><td>A modern browser</td><td>Edge or Chrome. The app opens at <code>http://127.0.0.1:5000</code>.</td></tr>
+        <tr><td>Microsoft Excel and PowerPoint</td><td>To fill the data workbook and to open the finished deck. The app itself doesn't need them to run.</td></tr>
+        <tr><td>Internet access</td><td>Only to reach Claude. Everything else runs on your computer.</td></tr>
+      </table>
+
+      <h3>One-time setup</h3>
+      <ol>
+        <li>Open a terminal in the <code>WSR_Automation</code> folder.</li>
+        <li>Create the environment and install packages:
+<pre>python -m venv .venv
+.\.venv\Scripts\pip install -r requirements.txt</pre></li>
+        <li>Create a file named exactly <code>.env</code> (not <code>.env.txt</code>) next to <code>app.py</code>:
+<pre>ANTHROPIC_API_KEY=your-key-here
+# Only if your company gives you a gateway address:
+ANTHROPIC_BASE_URL=https://your-gateway-address
+# Optional: which Claude model to use (default claude-opus-5-5):
+CLAUDE_MODEL=claude-sonnet-5-5</pre>
+          One setting per line, <strong>no quotes</strong>, no spaces around <code>=</code>, no comment after a value.</li>
+      </ol>
+      <div class="callout warn"><strong>Key tips.</strong> Anthropic keys start with <code>sk-ant-</code>. If your key starts differently it is probably a gateway key, so you also need <code>ANTHROPIC_BASE_URL</code> (the API address, not the website you log into) and the exact model name the gateway allows. If your gateway wants the key as a bearer token, name it <code>ANTHROPIC_AUTH_TOKEN</code> instead (don't set both). When a base URL is set the app automatically uses simpler requests that gateways accept.</div>
+    </section>
+
+    <section id="start">
+      <h2>Starting the app</h2>
+      <pre>.\.venv\Scripts\python app.py</pre>
+      <p>Then open <a href="http://127.0.0.1:5000" target="_blank" rel="noopener">http://127.0.0.1:5000</a>. Stop the app with <kbd>Ctrl</kbd>+<kbd>C</kbd> in the terminal. <strong>After editing <code>.env</code>, stop and start the app again</strong>; it only reads the file at start-up.</p>
+      <p>To check the app's own logic without using Claude, run <code>.\.venv\Scripts\python smoke_test.py</code>. It makes no network calls and uses a temporary folder.</p>
+    </section>
+
+    <section id="modes">
+      <h2>The two modes</h2>
+      <table class="tbl">
+        <tr><th></th><th>Semi-automatic</th><th>Template</th></tr>
+        <tr><td>Best for</td><td>A one-off or custom report, or when each slide needs a lot of shaping.</td><td>The recurring weekly report in a fixed design.</td></tr>
+        <tr><td>You provide</td><td>Text, files or images for each slide.</td><td>One data workbook (plus the reporting period).</td></tr>
+        <tr><td>Design comes from</td><td>A template in <code>ppt_templates/</code>, picked at the end (or a reference image per slide).</td><td>The finished deck itself; its formatting is never changed.</td></tr>
+        <tr><td>Slides</td><td>The ones you create.</td><td>The deck's slides; you can remove some or add new ones.</td></tr>
+      </table>
+      <p>Use <strong>⇄ Change mode</strong> (top right) to go back to the first screen at any time. The <strong>? Help</strong> button opens this page in a new tab, so you never lose your place.</p>
+    </section>
+
+    <section id="manual">
+      <h2>Semi-automatic mode</h2>
+      <h3>For each slide</h3>
+      <ol>
+        <li><strong>Slide title</strong> and <strong>Data</strong>: type or paste, or <strong>Import file</strong> (txt, csv, docx, xlsx, pdf). A warning appears if an import yields almost nothing.</li>
+        <li><strong>Images</strong>: <em>+ Add image</em>, then describe each one so Claude knows what it shows.</li>
+        <li><strong>Style reference</strong> (optional): upload a picture of a slide whose look you like. Claude reads its layout, colours and bullet style, and <em>only this slide</em> is built that way. You can change the layout and bullet style from the dropdowns. Fonts and illustrations are not copied.</li>
+        <li><strong>Earlier reports</strong>: choose whether Claude may compare with previous days' saved versions of this slide: <em>Latest only</em>, a <em>Date range</em>, or <em>Don't use</em>. Slides are matched by title, so keep titles consistent from week to week.</li>
+        <li>Press <strong>Compile with Claude</strong>. It proposes a headline and bullet points and may offer a chart ("Add chart" / "No thanks").</li>
+        <li>Refine in the chat box ("make it shorter", "make it a bar chart"), or edit the headline and bullets by hand. The <strong>Slide preview</strong> updates live.</li>
+        <li>Press <strong>✓ accept this slide</strong>. Only accepted slides are exported.</li>
+      </ol>
+      <h3>Moving around</h3>
+      <ul>
+        <li><strong>Next slide</strong> swipes to a fresh slide (on the last slide it creates a new one). The dots at the top jump between slides.</li>
+        <li><strong>Clear responses</strong> wipes Claude's chat, draft and chart for that slide only (your data, images and title are kept). Useful after a bad import.</li>
+        <li><strong>↺ Reset &amp; start over</strong> clears the whole day's report after asking. The old version is moved to <code>data/_trash</code> and <code>uploads/_trash</code>, not deleted.</li>
+        <li>Header fields: <strong>Report title</strong> and <strong>Reporting period</strong> (used on the cover and footer).</li>
+      </ul>
+      <h3>Finishing</h3>
+      <p>Press <strong>Finish &amp; choose template</strong>, pick a template from your library, and <strong>Generate PowerPoint</strong>. Reports are saved per day, and reopening the app the same day resumes where you left off.</p>
+    </section>
+
+    <section id="template">
+      <h2>Template mode</h2>
+      <p>Three steps on one page.</p>
+      <h3>1. Choose a template</h3>
+      <ul>
+        <li>Pick a deck from the library, or <strong>+ Upload a new template</strong>. Claude then reads it slide by slide and lists <strong>what data each slide holds</strong>: each figure, what it needs, and an example.</li>
+        <li><strong>Your instruction</strong> (optional, under each figure): tell Claude exactly how to work it out, e.g. <em>"Resolved by WTA = State is Resolved and Assignment Group contains WTA."</em> It is followed exactly and kept when you re-analyse.</li>
+        <li><strong>Re-analyse</strong> redoes the breakdown if you changed the template.</li>
+      </ul>
+      <h3>2. Upload this period's data</h3>
+      <ul>
+        <li>Download the <strong>weekly data workbook</strong> from the link on this step (see the next section), fill it in, and <strong>+ Add data file(s)</strong>. Excel, CSV, Word, PDF and text all work, and you can add several files.</li>
+        <li>The page shows <strong>Index read</strong> for each workbook, with warnings for sheets that aren't described, listed sheets that are missing, and empty sheets.</li>
+        <li>Fill in the <strong>Reporting period</strong> (used for dates in titles, labels and the footer) and any <strong>Notes for Claude</strong> (what an abbreviation means, which numbers to ignore).</li>
+        <li>Press <strong>Fill the template with Claude</strong>.</li>
+      </ul>
+      <h3>3. Review and download</h3>
+      <ul>
+        <li>For every changed item you see <strong>Was</strong> and <strong>Now</strong>. Edit text directly, or press <strong>Keep original</strong> to undo a change.</li>
+        <li>Items Claude found no data for are marked <strong>⚠</strong> and keep last period's value; you can type the right value in.</li>
+        <li>The yellow <strong>Please check</strong> box lists everything needing attention. Unchanged slides are listed at the bottom.</li>
+        <li><strong>Download the PowerPoint</strong>. Fonts, colours, positions and chart styling are those of the template.</li>
+      </ul>
+    </section>
+
+    <section id="feed">
+      <h2>The weekly data workbook</h2>
+      <p>A ready-made Excel file, <code>Data_Feed_Templates/WSR_Data_Feed_Template.xlsx</code>, is what you pass around each week. Start every week from a fresh copy and save it as <code>WSR_Data_Feed_&lt;week ending&gt;.xlsx</code>.</p>
+      <table class="tbl">
+        <tr><th>Tab</th><th>What it is</th></tr>
+        <tr><td><code>Index</code> (sheet 1)</td><td>One row per sheet: number, name, what it contains, and optional <em>notes for the generator</em> (e.g. "Created = date raised"). The app reads this first so it knows what every sheet is. Keep it up to date.</td></tr>
+        <tr><td><code>Incidents</code>, <code>Change Requests</code>, <code>Service Requests</code>, <code>Vulnerabilities</code></td><td>One data source each. <strong>Select cell A1 and paste the raw export, including its header row.</strong> No columns to set up and no totals to type: KPIs, trends, breakdowns and ageing are worked out from the rows.</td></tr>
+        <tr><td><code>Report_Info</code></td><td>Reporting period, report title, who prepared it.</td></tr>
+        <tr><td><code>Notes</code></td><td>Context that is in no export: change restrictions, KT status, blockers, next steps. One note per row.</td></tr>
+        <tr><td><code>README</code> (last)</td><td>Instructions. Never read as data.</td></tr>
+      </table>
+      <h3>Good habits</h3>
+      <ul>
+        <li><strong>New data source?</strong> Add a sheet, name it for what it is (<em>Patching</em>, <em>Alerts</em>), paste the export at A1, and add one row to the Index. Nothing else to configure.</li>
+        <li>Delete last week's rows before pasting. Keep the header directly above the data, with no blank rows between.</li>
+        <li>Use real dates. Leave unknown cells empty (write 0 only for a real zero). Enter values, not formulas.</li>
+        <li>Resolved-per-day style trends need a <strong>resolved date</strong> column in the export; if there isn't one, say so in the Index notes.</li>
+        <li>An empty sheet just means "no data this week".</li>
+        <li>The file must be closed in Excel when you regenerate it with <code>python make_data_feed_template.py</code>. (Only needed if the report's sheets change.)</li>
+      </ul>
+    </section>
+
+    <section id="customise">
+      <h2>Add or remove slides (Template mode)</h2>
+      <h3>Remove a slide</h3>
+      <p>In step 1, each slide has a <strong>🗑 Remove</strong> button (and <strong>↩ Restore</strong>). Removed slides are left out of the download and aren't sent to Claude. You can't remove every slide. Page numbers are renumbered.</p>
+      <h3>Add a new slide</h3>
+      <p>Press <strong>＋ Add a new slide</strong> and give:</p>
+      <ul>
+        <li><strong>Heading</strong>: the slide's title.</li>
+        <li><strong>What it should show, and what you expect</strong>, in plain words, e.g. <em>"Incidents opened each day this week, split by priority. Point out the busiest day."</em></li>
+        <li><strong>Chart</strong>: Auto (Claude chooses), Bar, Horizontal bar, Stacked bar, Line, Area, Pie, Doughnut, or No chart.</li>
+        <li><strong>Where it goes</strong>: after any slide, or at the end.</li>
+      </ul>
+      <p>On <strong>Fill</strong> (or <strong>Build this slide</strong>), Claude plans which sheet and columns to use; <strong>the program runs that plan exactly</strong>; then Claude writes the headline and bullets from the computed tables. The new slide copies the template's own header, footer and colours.</p>
+      <ul>
+        <li>In the review you can edit its label, headline and bullets, <strong>switch the chart type instantly</strong> (no Claude call), see <em>how each number was worked out</em>, and <strong>Rebuild</strong> it.</li>
+        <li><strong>If the data is thin:</strong> the slide is still built. With partial data it shows what exists; with none it is a clean outline of the topic (labels only, no numbers). Nothing about missing data is written on the slide. Instead you see a <em>Partial data</em> or <em>No data available</em> badge and a line in <em>Please check</em>.</li>
+        <li>Charts with more than 15 categories aren't drawn; ask for the "top 10" in your description.</li>
+      </ul>
+    </section>
+
+    <section id="claude">
+      <h2>What Claude does (and doesn't)</h2>
+      <table class="tbl">
+        <tr><th>Claude does</th><th>The program does</th></tr>
+        <tr><td>Reads a template and explains what each slide holds</td><td>Reads and edits the .pptx in place, keeping the design</td></tr>
+        <tr><td>Decides which columns and filters answer a request</td><td>Counts, sums and averages rows exactly; computes per-day and per-week counts</td></tr>
+        <tr><td>Writes headlines, bullets and short explanations</td><td>Validates charts and tables, fits them on the slide, renumbers pages</td></tr>
+        <tr><td>Follows your instructions and notes</td><td>Warns about anything it couldn't apply or that doesn't fit</td></tr>
+      </table>
+      <div class="callout warn"><strong>You are the final check.</strong> Claude can misread a column or word a finding badly. Read the review screen, and use <em>Your instruction</em>, the Index notes and <em>Notes for Claude</em> to correct it. Your data goes to Claude (or your company's gateway) to produce the text, so only upload data you are allowed to share.</div>
+    </section>
+
+    <section id="files">
+      <h2>Where things are stored</h2>
+      <table class="tbl">
+        <tr><th>Folder / file</th><th>Holds</th></tr>
+        <tr><td><code>ppt_templates/</code></td><td>Your template decks. Drop a <code>.pptx</code> in, or upload in the app. <code>_analysis/</code> inside it keeps Claude's breakdowns (private, regenerated if a template changes).</td></tr>
+        <tr><td><code>Data_Feed_Templates/</code></td><td>The weekly data workbook(s), offered as a download in Template mode.</td></tr>
+        <tr><td><code>data/</code></td><td>Saved reports (one per day) and Template-mode runs. <code>_trash/</code> keeps backups of resets.</td></tr>
+        <tr><td><code>uploads/</code></td><td>Images you added, per day.</td></tr>
+        <tr><td><code>.env</code></td><td>Your key and settings. Private.</td></tr>
+      </table>
+      <p><code>data/</code>, <code>uploads/</code>, <code>.env</code> and the analysis files are <strong>not</strong> pushed to GitHub, so back them up yourself if they matter. Templates and the data workbook are in the repository.</p>
+    </section>
+
+    <section id="trouble">
+      <h2>Troubleshooting</h2>
+      <table class="tbl">
+        <tr><th>What you see</th><th>What to do</th></tr>
+        <tr><td>"No ANTHROPIC_API_KEY found"</td><td>Create <code>.env</code> next to <code>app.py</code> with your key, then restart the app.</td></tr>
+        <tr><td>"The server at … rejected the key (401)"</td><td>The key or <code>ANTHROPIC_BASE_URL</code> is wrong. The message shows which server was contacted. Try <code>ANTHROPIC_AUTH_TOKEN</code> instead of the key name if your gateway uses bearer tokens.</td></tr>
+        <tr><td>A "model not found" / 400 error</td><td>Set <code>CLAUDE_MODEL</code> to the exact name your gateway allows.</td></tr>
+        <tr><td>Rate limited / cannot reach Claude</td><td>Wait a moment and retry; check your network or VPN.</td></tr>
+        <tr><td>"Claude's answer was cut off"</td><td>The data or deck was too big for one request. Use a smaller file, or remove slides you don't need this week.</td></tr>
+        <tr><td>An Excel import is empty or one cell</td><td>Check the data is on a visible sheet of an <code>.xlsx</code> file (re-save old <code>.xls</code> files). The page warns when almost nothing was read.</td></tr>
+        <tr><td>"Only N of M rows fit on the slide"</td><td>A template table can't grow past the content below it. Shorten or merge rows.</td></tr>
+        <tr><td>A figure kept last week's value (⚠)</td><td>Claude found no data for it. Type the value in the review, or add the data and fill again.</td></tr>
+        <tr><td><code>.env</code> change has no effect</td><td>Stop and restart the app.</td></tr>
+        <tr><td>Can't save or regenerate the workbook</td><td>It's open in Excel. Close it first.</td></tr>
+        <tr><td>Page looks old after an update</td><td>Hard-refresh the browser with <kbd>Ctrl</kbd>+<kbd>F5</kbd>.</td></tr>
+        <tr><td>Port 5000 already in use</td><td>Another copy of the app is running. Close it, then start again.</td></tr>
+      </table>
+    </section>
+
+    <section id="faq">
+      <h2>Quick answers</h2>
+      <dl>
+        <dt>Do I need to redo the analysis every week?</dt><dd>No. It is saved and only redone if the template file changes (or you press Re-analyse).</dd>
+        <dt>Will my template's look change?</dt><dd>No. Template mode edits text, chart data and table rows inside the existing shapes. New slides copy the template's header, footer and colours.</dd>
+        <dt>Can I use a different template or deck?</dt><dd>Yes. Upload any <code>.pptx</code> in step 1. New slides need either normal title/body layouts, or the header and footer shapes a designed deck like the WTA report has.</dd>
+        <dt>Where do the weekly comparisons come from?</dt><dd>Semi-automatic mode: earlier days' saved slides. Template mode: only the data you upload (include earlier weeks in a sheet if you want trends).</dd>
+        <dt>Can several people use it?</dt><dd>It is a single-user app on one computer. Share the finished <code>.pptx</code>, and pass the data workbook around by email or a shared drive.</dd>
+        <dt>How do I add a new kind of weekly data?</dt><dd>New sheet in the workbook, one Index row, then <em>Add a new slide</em> describing what you want.</dd>
+      </dl>
+    </section>
+
+    <p class="muted foot">Made by JJ with ❤️ for WTA</p>
+  </main>
+</div>
+</body>
+</html>
