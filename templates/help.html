@@ -1,9 +1,10 @@
-<!doctype html>
+﻿<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Help · WSR Automation</title>
+<link rel="icon" href="{{ url_for('static', filename='icon.png') }}">
 <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
 <link rel="stylesheet" href="{{ url_for('static', filename='help.css') }}">
 </head>
@@ -19,6 +20,7 @@
     <a href="#what">What this app does</a>
     <a href="#before">Before you start</a>
     <a href="#start">Starting the app</a>
+    <a href="#realapp">Use it like a real app</a>
     <a href="#modes">The two modes</a>
     <a href="#manual">Semi-automatic mode</a>
     <a href="#template">Template mode</a>
@@ -78,6 +80,18 @@ CLAUDE_MODEL=claude-sonnet-5-5</pre>
       <pre>.\.venv\Scripts\python app.py</pre>
       <p>Then open <a href="http://127.0.0.1:5000" target="_blank" rel="noopener">http://127.0.0.1:5000</a>. Stop the app with <kbd>Ctrl</kbd>+<kbd>C</kbd> in the terminal. <strong>After editing <code>.env</code>, stop and start the app again</strong>; it only reads the file at start-up.</p>
       <p>To check the app's own logic without using Claude, run <code>.\.venv\Scripts\python smoke_test.py</code>. It makes no network calls and uses a temporary folder.</p>
+    </section>
+
+    <section id="realapp">
+      <h2>Use it like a real app</h2>
+      <ul>
+        <li><strong>Double-click the <em>WSR Automation</em> icon</strong> on your Desktop (or <code>Start WSR.bat</code> in the project folder). A small window opens, and your browser opens the app. Closing that window stops the app. Clicking the icon again while it is running just opens the browser.</li>
+        <li><strong>The address</strong> is <code>http://127.0.0.1:5000</code> (also <code>http://localhost:5000</code>). Bookmark it. It only works while the app is running.</li>
+        <li><strong>Install it as a browser app (optional):</strong> with the app open in Edge, choose <em>⋯ &gt; Apps &gt; Install this site as an app</em>. It then gets its own window and Start-menu entry, but the launcher still needs to be running.</li>
+        <li><strong>Start it when you sign in (optional):</strong> press <kbd>Win</kbd>+<kbd>R</kbd>, type <code>shell:startup</code>, and copy the Desktop icon into that folder.</li>
+        <li><strong>Another port:</strong> <code>.\.venv\Scripts\python run_app.py --port 8080</code> if 5000 is busy.</li>
+        <li><strong>It is for this computer only.</strong> Nobody else on the network can open it, and your data stays in this folder. Sharing it with colleagues needs sign-in first; ask before changing that.</li>
+      </ul>
     </section>
 
     <section id="modes">

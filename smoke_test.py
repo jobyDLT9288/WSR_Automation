@@ -740,6 +740,8 @@ assert 'href="/"' in body_ and "ANTHROPIC_API_KEY" in body_ and "Data_Feed_Templ
 home = c.get("/").data.decode("utf-8")
 assert 'id="helpLink"' in home and 'href="/help"' in home and 'target="_blank"' in home
 assert c.get("/static/help.css").status_code == 200
+assert "realapp" in ids_ and (__import__("pathlib").Path("Start WSR.bat").exists()) and (__import__("pathlib").Path("run_app.py").exists())
+assert c.get("/static/icon.png").status_code == 200 and b'rel="icon"' in c.get("/").data
 print("help page ok: served, header link opens it in a new tab, contents anchors resolve")
 
 print("ALL OK")
