@@ -461,8 +461,9 @@ if deck_tpl:
          "manual_table": {"categories": [], "series": []}},
         {"id": A3, "status": "no_data", "reason": "The file has no satisfaction scores.", "chart_type": "bar", "chart_title": "",
          "y_label": "", "queries": [], "chart_query": "", "manual_table": {"categories": [], "series": []}}]}
-    a3_text = {"id": A3, "kicker": "Customer satisfaction", "headline": "No satisfaction data for this period",
-               "bullets": ["The uploaded data contains no satisfaction scores.", "Figures will be added once the data is available."],
+    # with no data the slide is a clean topic outline: labels only, no numbers, nothing about data being missing
+    a3_text = {"id": A3, "kicker": "Customer satisfaction", "headline": "Customer satisfaction",
+               "bullets": ["Satisfaction score by team", "Change on the previous period"],
                "derivation": "No relevant data in the uploaded file."}
     writes = {"slides": [
         {"id": A1, "kicker": "Priority mix", "headline": "High priority made up half of all incidents", "bullets": ["3 of 6 incidents were P2.", "2 were P4."], "derivation": "Count of incidents by priority."},
@@ -486,6 +487,12 @@ if deck_tpl:
     write_prompt = json.dumps(sent[-1]["messages"][0]["content"], ensure_ascii=False)
     assert "DATA STATUS: NONE - The file has no satisfaction scores." in write_prompt and "DATA STATUS: PARTIAL" in write_prompt \
         and "DATA STATUS: COMPLETE" in write_prompt, "Claude is told how complete each slide's data is"
+    assert "must never mention missing" in sent[-1]["system"], "Claude is told the slide itself must not mention missing data"
+    # the gap is reported to the user OUTSIDE the slides, in the review's 'please check' list
+    notes_ = v["data_notes"]
+    assert len(notes_) == 2, notes_       # the full-data slide (A1) produces no note
+    assert any("Oddities" in n and "no data was available" in n and "satisfaction scores" in n for n in notes_), notes_
+    assert any("Daily volume" in n and "only partly" in n and "couldn't be computed" in n for n in notes_), notes_
     assert [s["slide"] for s in v["review"]] == [n for n in range(1, n_slides + 1) if n not in (3, 5)], "removed slides are not reviewed"
     print("new slides ok: queries run in code; full / partial / no-data slides are all built and labelled")
 
@@ -505,7 +512,7 @@ if deck_tpl:
     r3 = next(s["result"] for s in e["new_slides"] if s["spec"]["id"] == A3)
     assert r3["ok"] and r3["data_status"] == "none" and r3["chart"] is None and r3["problems"] and r3["data_reason"] and r3["bullets"], r3
     assert c.put(f"/api/template-run/new-slides/{A3}", json={"chart_type": "bar"}).status_code == 400, "no data -> no chart to switch to"
-    assert c.put(f"/api/template-run/new-slides/{A3}", json={"bullets": ["The uploaded data contains no satisfaction scores."]}).status_code == 200
+    assert c.put(f"/api/template-run/new-slides/{A3}", json={"bullets": ["Satisfaction score by team"]}).status_code == 200
     # changing what the user asked for drops that slide's built result; other results survive
     spec_list = [s["spec"] for s in e["new_slides"]]
     spec_list[1] = dict(spec_list[1], description="something else entirely")
@@ -529,11 +536,13 @@ if deck_tpl:
     # original slides 1,2 | new after 2 (A1 then A2, in the order asked) | 4,6,7,8,9,10,11 | A3 at the end
     assert kick[2] == "PRIORITY MIX" and kick[3] == "DAILY VOLUME" and kick[-1] == "CUSTOMER SATISFACTION", kick
     assert stext(slides2[2], "Title") == "My own headline"
-    # the slide without data is in the deck, says so, and has no chart and no numbers
+    # the slide without data is in the deck as a clean outline: no chart, no numbers, no talk of missing data
     last = slides2[-1]
-    assert stext(last, "Title") == "No satisfaction data for this period"
-    assert "no satisfaction scores" in stext(last, "Key points") and not any(getattr(sh, "has_chart", False) and sh.has_chart for sh in last.shapes)
-    assert not any(ch.isdigit() for ch in stext(last, "Key points")), "a no-data slide must not show numbers"
+    on_slide = (stext(last, "Title") + " " + stext(last, "Key points")).lower()
+    assert stext(last, "Title") == "Customer satisfaction" and "satisfaction score by team" in on_slide
+    assert not any(getattr(sh, "has_chart", False) and sh.has_chart for sh in last.shapes)
+    assert not any(ch.isdigit() for ch in on_slide), "a no-data slide must not show numbers"
+    assert not any(w in on_slide for w in ("no data", "unavailable", "not available", "missing")), "the slide must not mention missing data"
     pages = [stext(s, "Page number") for s in slides2]
     assert [p for p in pages if p] == [str(i + 1) for i, p in enumerate(pages) if p], f"page numbers must count 1..n: {pages}"
     new_chart = next(sh for sh in slides2[2].shapes if getattr(sh, "has_chart", False) and sh.has_chart)
@@ -560,5 +569,164 @@ if deck_tpl:
     pptx_builder.TEMPLATE_DIR = real_dir
 else:
     print("template mode test skipped (no WTA_* template)")
+
+# 13) the weekly data-feed workbook: one paste-zone sheet per data source; a new source is just a new sheet
+import datetime as _dt  # noqa: E402
+import make_data_feed_template as mft  # noqa: E402
+feed_path = mft.build(tmp / "feed_build" / mft.FILE_NAME)
+fwb = openpyxl.load_workbook(feed_path)
+SOURCES_ = ["Incidents", "Change Requests", "Service Requests", "Vulnerabilities"]
+assert fwb.sheetnames == ["Index"] + SOURCES_ + ["Report_Info", "Notes", "README"], fwb.sheetnames
+for fws in fwb.worksheets:
+    assert not fws.merged_cells.ranges and not fws.tables, "plain sheets only: no merged cells or Excel tables to fight a paste"
+    assert not any(c.data_type == "f" for row in fws.iter_rows() for c in row), "formulas have no stored value"
+for name in SOURCES_:
+    cells = [c.value for row in fwb[name].iter_rows() for c in row if c.value not in (None, "")]
+    assert len(cells) == 1 and str(cells[0]).startswith("Paste "), f"{name}: just a paste hint, no fixed columns"
+
+# an unfilled workbook reads as 'no data': README skipped, source sheets hold only a hint, Notes only a header
+empty_tables = data_query.load_tables(feed_path)
+assert set(empty_tables) == {"Report_Info"}, set(empty_tables)
+assert "README" not in app._extract_text("t.xlsx", feed_path.read_bytes())
+assert "## Sheet: Index" not in app._extract_text("t.xlsx", feed_path.read_bytes()), "the Index describes the data; it is not data"
+assert "README" not in data_profile.profile("t.xlsx", feed_path.read_bytes())
+
+# a filled copy. Incidents: export pasted AT A1 (replaces the hint). Change Requests: pasted BELOW the hint (A2).
+# Patching: a brand-new sheet the team added themselves, with columns nobody predicted.
+fill = openpyxl.load_workbook(feed_path)
+inc = fill["Incidents"]
+inc_head = ["Number", "Created", "Short description", "Priority", "State", "Category", "Resolved"]
+for col, h_ in enumerate(inc_head, 1):
+    inc.cell(1, col, h_)
+for i, (prio, st, cat, day_) in enumerate([("2 - High", "Resolved", "Technical", 23), ("2 - High", "Closed", "Technical", 23),
+                                           ("3 - Moderate", "Resolved", "Assistance", 24), ("2 - High", "On Hold", "Technical", 25),
+                                           ("4 - Low", "Resolved", "Assistance", 26)], 2):
+    for col, v in enumerate([f"INC{i:04d}", _dt.datetime(2026, 11, day_, 9, 30), "Alert " + str(i), prio, st, cat,
+                           _dt.datetime(2026, 11, day_ + 1, 9, 0) if st != "On Hold" else None], 1):
+        inc.cell(i, col, v)
+chg = fill["Change Requests"]
+for col, h_ in enumerate(["Change number", "Type", "State", "Planned start"], 1):
+    chg.cell(2, col, h_)
+for r, row in enumerate([("CHG1", "Normal", "Closed", "2026-11-24"), ("CHG2", "Standard", "Scheduled", "2026-11-30"),
+                         ("CHG3", "Normal", "Closed", "2026-11-25")], 3):
+    for col, v in enumerate(row, 1):
+        chg.cell(r, col, v)
+pat = fill.create_sheet("Patching")
+for col, h_ in enumerate(["Host", "Stream", "Patched", "Blocker"], 1):
+    pat.cell(1, col, h_)
+for r, row in enumerate([("h1", "WAS", "Yes", None), ("h2", "WAS", "No", "vendor patch"), ("h3", "IHS", "No", "vendor patch")], 2):
+    for col, v in enumerate(row, 1):
+        pat.cell(r, col, v)
+fill["Report_Info"]["B5"] = "23 – 29 November 2026"
+fill["Notes"].append(["Change restriction", "No changes performed this week due to restrictions."])
+filled_path = tmp / "feed_filled.xlsx"; fill.save(filled_path)
+
+# the workbook's own Index: sheet 1 lists what every sheet holds, in tab order, and agrees with the real tabs
+import data_index  # noqa: E402
+ix = fwb["Index"]
+assert [c.value for c in ix[1]][:4] == ["Sheet no.", "Sheet name", "What it contains", "Notes for the generator"]
+listed = [(ix.cell(r, 1).value, ix.cell(r, 2).value) for r in range(2, 2 + len(fwb.sheetnames))]
+assert listed == list(enumerate(fwb.sheetnames, 1)), "Index rows must match the tab order (sheet 1 = Index)"
+assert all(ix.cell(r, 3).value for r in range(2, 2 + len(fwb.sheetnames))), "every sheet is described"
+rd = data_index.read_index(filled_path.read_bytes())
+by_name = {e["name"]: e for e in rd["entries"]}
+assert [e["name"] for e in rd["entries"]][:4] == SOURCES_ and {"Report_Info", "Notes", "Patching"} <= set(by_name)
+assert by_name["Incidents"]["rows"] == 5 and by_name["Change Requests"]["rows"] == 3, "row counts come from the data, header-aware"
+assert by_name["Service Requests"]["rows"] == 0 and any("Service Requests" in n and "empty" in n for n in rd["notes"])
+assert by_name["Patching"].get("unlisted") and len(rd["warnings"]) == 1 and "Patching" in rd["warnings"][0], rd["warnings"]
+assert "Sheet 2 “Incidents” (5 data rows): Incident export" in rd["block"] and "NOT LISTED" in rd["block"]
+assert "README" not in rd["block"] and "Sheet 1" not in rd["block"], "the Index and README don't describe themselves to Claude"
+# the user adds Patching to the Index with a note, plus a row for a sheet that doesn't exist
+fx = openpyxl.load_workbook(filled_path)
+fx["Index"].append([9, "Patching", "Patching tracker, one row per host", "Patched = Yes when the host is fully updated."])
+fx["Index"].append([10, "Ghost", "A sheet nobody created", ""])
+fxb = io.BytesIO(); fx.save(fxb)
+rd2 = data_index.read_index(fxb.getvalue())
+assert not any("isn't in the Index" in w for w in rd2["warnings"]) and any("“Ghost”" in w and "no sheet" in w for w in rd2["warnings"])
+assert "NOTES FROM THE OWNER: Patched = Yes when the host is fully updated." in rd2["block"]
+# a workbook without an Index is fine; a differently laid-out Index is still understood
+plain = openpyxl.Workbook(); plain.active.title = "Data"; plain.active.append(["a", "b"]); plain.active.append([1, 2])
+pb = io.BytesIO(); plain.save(pb); assert data_index.read_index(pb.getvalue()) is None
+alt = openpyxl.Workbook(); alt.active.title = "index"; alt.active.append(["Sheet name", "Description"]); alt.active.append(["Data", "Some data"])
+alt.create_sheet("Data").append(["a", "b"]); alt["Data"].append([1, 2]); ab = io.BytesIO(); alt.save(ab)
+ra = data_index.read_index(ab.getvalue())
+assert [(e["name"], e["about"], e["rows"]) for e in ra["entries"]] == [("Data", "Some data", 1)] and not ra["warnings"]
+ft2 = {"feed.xlsx": data_query.load_tables(filled_path)}
+assert set(ft2["feed.xlsx"]) == {"Report_Info", "Notes", "Incidents", "Change Requests", "Patching"}, set(ft2["feed.xlsx"])
+assert ft2["feed.xlsx"]["Change Requests"]["columns"] == ["Change number", "Type", "State", "Planned start"], "hint row above the header is ignored"
+by_prio = data_query.run_query(ft2, {"sheet": "Incidents", "x": "Priority", "measure": "count"})
+assert dict(zip(by_prio["categories"], by_prio["series"][0]["values"])) == {"2 - High": 3.0, "3 - Moderate": 1.0, "4 - Low": 1.0}
+daily = data_query.run_query(ft2, {"sheet": "Incidents", "x": "Created", "x_bucket": "day", "measure": "count"})
+assert daily["categories"] == ["Nov-23", "Nov-24", "Nov-25", "Nov-26"] and daily["series"][0]["values"] == [2, 1, 1, 1]
+resolved_daily = data_query.run_query(ft2, {"sheet": "Incidents", "x": "Resolved", "x_bucket": "day", "measure": "count"})
+assert resolved_daily["categories"] == ["Nov-24", "Nov-25", "Nov-27"] and resolved_daily["series"][0]["values"] == [2, 1, 1]
+chg_state = data_query.run_query(ft2, {"sheet": "Change Requests", "x": "State", "measure": "count"})
+assert dict(zip(chg_state["categories"], chg_state["series"][0]["values"])) == {"Closed": 2.0, "Scheduled": 1.0}
+pat_status = data_query.run_query(ft2, {"sheet": "Patching", "x": "Patched", "measure": "count"})
+assert dict(zip(pat_status["categories"], pat_status["series"][0]["values"])) == {"No": 2.0, "Yes": 1.0}, "a sheet nobody planned for is queryable"
+
+prof = data_profile.profile("feed.xlsx", filled_path.read_bytes())
+assert "Sheet 'Incidents': 5 data rows" in prof and "2 - High: 3" in prof, prof[:300]
+assert "Per day -> 2026-11-23: 2; 2026-11-24: 1; 2026-11-25: 1; 2026-11-26: 1" in prof, "exact per-day counts for trends"
+assert "Sheet 'Change Requests': 3 data rows" in prof and "Sheet 'Patching': 3 data rows" in prof
+assert "Paste" not in prof and "README" not in prof, "the hint row is never taken for a header"
+txt2 = app._extract_text("feed.xlsx", filled_path.read_bytes())
+assert "## Sheet: Patching" in txt2 and "## Sheet: Notes" in txt2 and "README" not in txt2
+up = c.post("/api/template-run/files", data={"files": (io.BytesIO(filled_path.read_bytes()), "WSR_Data_Feed_filled.xlsx")},
+            content_type="multipart/form-data").get_json()
+assert up["files"][-1]["chars"] > 300 and up["files"][-1]["warning"] is None
+f_ = up["files"][-1]
+assert len(f_["index"]) == 7 and any("Patching" in w for w in f_["index_warnings"]) and f_["index_notes"], f_
+assert "INDEX of this workbook" in app._run_texts(app._load_run(today))[0] and "“Incidents” (5 data rows)" in app._run_texts(app._load_run(today))[0]
+print("data feed workbook ok: one paste sheet per source; paste at A1 or below the hint; a brand-new sheet is read; "
+      "trends come from exact per-day counts")
+
+# 14) the workbook folder is exposed for download, and the shipped workbook is current
+real_feed = app.FEED_DIR
+app.FEED_DIR = tmp / "feed_build"
+listing = c.get("/api/data-feed-templates").get_json()["files"]
+assert [f["name"] for f in listing] == [mft.FILE_NAME]
+dl = c.get(f"/api/data-feed-templates/{mft.FILE_NAME}")
+assert dl.status_code == 200 and dl.data == feed_path.read_bytes() and "attachment" in dl.headers["Content-Disposition"]
+assert c.get("/api/data-feed-templates/nope.xlsx").status_code == 404
+assert c.get("/api/data-feed-templates/..%2Fapp.py").status_code == 404
+app.FEED_DIR = real_feed
+shipped = openpyxl.load_workbook(real_feed / mft.FILE_NAME)
+assert shipped.sheetnames == fwb.sheetnames, \
+    "Data_Feed_Templates/ holds an out-of-date workbook: close it in Excel and run: python make_data_feed_template.py"
+print("data feed download ok; the shipped workbook is current")
+
+# 15) the fill follows the slide analysis (including the user's own instructions) and the workbook's Index
+if deck_tpl:
+    pptx_builder.TEMPLATE_DIR = tmp / "tpl_lib"          # the temp library from section 11 still holds the analysed template
+    T = deck_tpl
+    inst_text = "Count incidents whose State is Resolved and whose Assignment Group contains WTA."
+    path_i = f"/api/templates/{T}/analysis/instruction"
+    assert c.put(path_i, json={"slide": 2, "label": "Incidents received", "instruction": inst_text}).status_code == 200
+    assert c.put(path_i, json={"slide": 2, "label": "No such figure", "instruction": "x"}).status_code == 404
+    got_ = c.get(f"/api/templates/{T}/analysis").get_json()
+    assert next(d for d in got_["analysis"]["slides"][1]["data_points"] if d["label"] == "Incidents received")["instruction"] == inst_text
+    assert got_["status"] == "ready", "an instruction edit must not make the analysis look out of date"
+    c.put("/api/template-run", json={"template": T})
+    for f_ in c.get("/api/template-run").get_json()["files"]:
+        if f_["name"] != "WSR_Data_Feed_filled.xlsx":
+            c.delete(f"/api/template-run/files/{f_['name']}")
+    script.append({"text_updates": [], "chart_updates": [], "table_updates": [], "not_found": [], "summary": "ok"})
+    c.post("/api/template-run/fill")
+    prompt = json.dumps(sent[-1]["messages"][0]["content"], ensure_ascii=False)
+    assert f"OWNER'S INSTRUCTION (follow it exactly): {inst_text}" in prompt, "the user's instruction reaches Claude"
+    assert "needs: count" in prompt, "the analysis' own 'needs' text is sent, not just the labels"
+    assert "INDEX of this workbook" in prompt and "“Incidents” (5 data rows)" in prompt and "NOT LISTED" in prompt
+    assert "OWNER'S INSTRUCTION" in sent[-1]["system"] and "INDEX block" in sent[-1]["system"]
+    # re-analysing keeps the instruction (matched by slide and label)
+    script.append(analysis)
+    c.post(f"/api/templates/{T}/analyze")
+    again = c.get(f"/api/templates/{T}/analysis").get_json()["analysis"]
+    assert next(d for d in again["slides"][1]["data_points"] if d["label"] == "Incidents received")["instruction"] == inst_text
+    assert c.put(path_i, json={"slide": 2, "label": "Incidents received", "instruction": ""}).status_code == 200
+    cleared = c.get(f"/api/templates/{T}/analysis").get_json()["analysis"]
+    assert "instruction" not in next(d for d in cleared["slides"][1]["data_points"] if d["label"] == "Incidents received")
+    pptx_builder.TEMPLATE_DIR = real_dir
+    print("fill ok: slide-analysis needs + the user's instructions + the workbook Index all reach Claude; instructions survive re-analysis")
 
 print("ALL OK")

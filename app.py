@@ -16,6 +16,7 @@ load_dotenv()
 
 import charts  # noqa: E402
 import claude_service  # noqa: E402  (after load_dotenv so env vars are set)
+import data_index  # noqa: E402
 import data_profile  # noqa: E402
 import data_query  # noqa: E402
 import pptx_builder  # noqa: E402
@@ -28,6 +29,8 @@ app.config["MAX_CONTENT_LENGTH"] = 30 * 1024 * 1024
 pptx_builder.ensure_default_template()
 
 IMAGE_EXT = {".png", ".jpg", ".jpeg", ".gif", ".webp"}
+FEED_DIR = Path(__file__).parent / "Data_Feed_Templates"   # the weekly data-feed workbook(s) people fill in and upload
+FEED_DIR.mkdir(exist_ok=True)
 
 
 # ---------- helpers ----------
@@ -100,7 +103,7 @@ def _extract_text(filename: str, data: bytes) -> str:
         formulas = openpyxl.load_workbook(io.BytesIO(data), data_only=False)  # for never-calculated formulas
         out = []
         for ws in values.worksheets:
-            if ws.sheet_state != "visible":
+            if ws.sheet_state != "visible" or ws.title.strip().lower() in data_profile.SKIP_SHEETS:
                 continue
             fws = formulas[ws.title]
             lines = []
@@ -508,12 +511,51 @@ def upload_template():
     return jsonify(name=name)
 
 
+def _feed_files() -> list[Path]:
+    return sorted(p for p in FEED_DIR.glob("*.xlsx") if not p.name.startswith("~$"))
+
+
+@app.get("/api/data-feed-templates")
+def list_feed_templates():
+    return jsonify(files=[{"name": p.name, "size": p.stat().st_size} for p in _feed_files()])
+
+
+@app.get("/api/data-feed-templates/<name>")
+def download_feed_template(name):
+    if name not in {p.name for p in _feed_files()}:   # only files that really are in the folder
+        abort(404, "Not found")
+    return send_from_directory(FEED_DIR, name, as_attachment=True)
+
+
 @app.get("/api/templates/<name>/analysis")
 def get_template_analysis(name):
     _template_path(name)
     stored = _load_analysis(name)
     return jsonify(status=_analysis_status(name), analysis=stored["analysis"] if stored else None,
                    analyzed_at=stored.get("analyzed_at") if stored else None)
+
+
+@app.put("/api/templates/<name>/analysis/instruction")
+def set_data_point_instruction(name):
+    """The user's own instruction for one data point of the slide analysis (how that figure must be worked out).
+    It is passed to Claude when the template is filled, and survives a re-analysis."""
+    _template_path(name)
+    stored = _load_analysis(name)
+    if not stored:
+        abort(400, "Analyse the template first.")
+    body = request.json or {}
+    text = str(body.get("instruction") or "").strip()[:1500]
+    for s in stored["analysis"]["slides"]:
+        if s["slide"] == body.get("slide"):
+            for d in s["data_points"]:
+                if d["label"] == body.get("label"):
+                    if text:
+                        d["instruction"] = text
+                    else:
+                        d.pop("instruction", None)
+                    _analysis_path(name).write_text(json.dumps(stored, indent=2, ensure_ascii=False), encoding="utf-8")
+                    return jsonify(ok=True)
+    abort(404, "That data point isn't in the analysis.")
 
 
 @app.post("/api/templates/<name>/analyze")
@@ -528,6 +570,15 @@ def analyze_template(name):
         if mapped is None:
             raise
         return mapped
+    # instructions the user wrote on data points survive a re-analysis (matched by slide and label)
+    previous = _load_analysis(name)
+    if previous:
+        kept = {(s["slide"], d["label"].strip().lower()): d["instruction"]
+                for s in previous["analysis"]["slides"] for d in s["data_points"] if d.get("instruction")}
+        for s in analysis["slides"]:
+            for d in s["data_points"]:
+                if (s["slide"], d["label"].strip().lower()) in kept:
+                    d["instruction"] = kept[(s["slide"], d["label"].strip().lower())]
     stored = {"hash": tpl_engine.file_hash(path), "analyzed_at": datetime.now().isoformat(timespec="seconds"),
               "analysis": analysis}
     _analysis_dir().mkdir(exist_ok=True)
@@ -594,9 +645,27 @@ def _review(run: dict):
     return slides
 
 
+def _data_notes(run: dict) -> list[str]:
+    """Heads-ups about new slides the uploaded data doesn't fully cover. Shown to the user next to the review only;
+    nothing about missing data is written on the slides themselves."""
+    notes = []
+    for spec in run["slides"]["added"]:
+        res = run["new_results"].get(spec["id"])
+        if not res or not res.get("ok") or res.get("data_status", "full") == "full":
+            continue
+        if res["data_status"] == "none":
+            notes.append(f"“{spec['heading']}”: no data was available in the uploaded file. The slide is an outline "
+                         f"with no numbers. {res.get('data_reason', '')}".strip())
+        else:
+            notes.append(f"“{spec['heading']}”: the uploaded data only partly covers it. {res.get('data_reason', '')}".strip())
+    return notes
+
+
 def _run_view(run: dict) -> dict:
-    return {"template": run["template"], "period": run["period"], "notes": run["notes"],
-            "files": [{k: f[k] for k in ("name", "chars", "warning")} for f in run["files"]],
+    return {"template": run["template"], "period": run["period"], "notes": run["notes"], "data_notes": _data_notes(run),
+            "files": [{**{k: f[k] for k in ("name", "chars", "warning")}, "index": f.get("index", []),
+                       "index_warnings": f.get("index_warnings", []), "index_notes": f.get("index_notes", [])}
+                      for f in run["files"]],
             "has_plan": run["plan"] is not None, "summary": run["summary"], "warnings": run["warnings"],
             "review": _review(run), "slides": run["slides"],
             "new_slides": [{"spec": s, "result": run["new_results"].get(s["id"])} for s in run["slides"]["added"]]}
@@ -652,7 +721,15 @@ def add_run_files():
             prof = ""
         # keep the extension even if the rest of the name is all unsafe characters: it decides how the file is read
         entry = {"name": secure_filename(fname) or "data" + Path(fname).suffix, "chars": len(text), "warning": warning,
-                 "text": text, "profile": prof}
+                 "text": text, "profile": prof, "index": [], "index_warnings": [], "index_notes": [], "index_block": ""}
+        if Path(fname).suffix.lower() == ".xlsx":
+            try:
+                idx = data_index.read_index(data)   # the workbook's own Index sheet: what each sheet holds
+            except Exception:  # a malformed Index must never block the upload; the sheets are still read by name
+                idx = None
+            if idx:
+                entry.update(index=idx["entries"], index_warnings=idx["warnings"], index_notes=idx["notes"],
+                             index_block=idx["block"])
         (_run_files_dir(run["date"]) / entry["name"]).write_bytes(data)
         run["files"] = [x for x in run["files"] if x["name"] != entry["name"]] + [entry]
     run.update(plan=None, not_found=[], summary="", warnings=[], new_results={})  # new data: earlier results are stale
@@ -683,7 +760,9 @@ def _plan_from_claude(raw: dict) -> dict:
 
 
 def _run_texts(run: dict):
-    data_text = "\n\n".join(f"=== File: {f['name']} ===\n{f['text']}" for f in run["files"])
+    # each workbook's Index (what every sheet holds) goes first, so Claude reads the data knowing what it is
+    data_text = "\n\n".join(f"=== File: {f['name']} ===\n" + (f["index_block"] + "\n\n" if f.get("index_block") else "") + f["text"]
+                            for f in run["files"])
     profile_text = "\n\n".join(f"[{f['name']}]\n{f['profile']}" for f in run["files"] if f["profile"])
     return data_text, profile_text
 

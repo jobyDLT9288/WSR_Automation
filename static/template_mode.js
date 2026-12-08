@@ -26,8 +26,19 @@
   const kindPill = k => h("span", { class: "pill" }, k);
 
   // ---------------------------------------------------------------- loading
+  async function showFeedLinks() {
+    const box = $("#feedLinks");
+    try {
+      const { files } = await j("/api/data-feed-templates");
+      box.hidden = !files.length;
+      clear(box).append("No data file yet? Download the weekly data feed workbook, fill it in, then add it below: ",
+        ...files.flatMap((f, i) => [i ? ", " : "", h("a", { href: `/api/data-feed-templates/${encodeURIComponent(f.name)}`, download: f.name }, "📥 " + f.name)]));
+    } catch { box.hidden = true; }   // a missing helper link must never block the page
+  }
+
   async function initTemplateMode() {
     status("");
+    showFeedLinks();
     try {
       const [t, run] = await Promise.all([j("/api/templates"), j("/api/template-run")]);
       TPL.templates = t.templates; TPL.run = run; TPL.selected = run.template;
@@ -91,15 +102,26 @@
     box.append(h("h3", {}, `What's in “${niceName(name)}”`), h("p", { class: "bd-deck" }, a.deck_summary),
       h("div", { class: "bd-actions" },
         h("button", { class: "btn small ghost", onclick: async () => { await analyze(name); renderAll(); } }, "Re-analyse"),
-        h("span", { class: "muted" }, "Open a slide to see the data it holds.")));
+        h("span", { class: "muted" }, "Open a slide to see the data it holds. You can add your own instruction to any figure.")));
     const removedNow = TPL.run.slides.removed;
     a.slides.forEach(s => {
       const gone = removedNow.includes(s.slide);
       const pts = h("ul");
-      s.data_points.forEach(d => pts.append(h("li", {},
-        h("strong", {}, d.label), " ", kindPill(d.kind),
-        d.data_needed ? h("div", { class: "muted" }, "Needs: " + d.data_needed) : null,
-        d.example ? h("div", { class: "eg" }, "e.g. " + d.example) : null)));
+      s.data_points.forEach(d => {
+        // the user's own instruction for this figure: it is followed exactly when the template is filled
+        const inst = h("textarea", { rows: "2", class: "bd-inst",
+          placeholder: "Your instruction (optional): how should this figure be worked out? e.g. “Count incidents whose State is Resolved and whose Assignment Group contains WTA.”" });
+        inst.value = d.instruction || "";
+        inst.onchange = async () => {
+          try {
+            await j(`/api/templates/${encodeURIComponent(name)}/analysis/instruction`, { method: "PUT", json: { slide: s.slide, label: d.label, instruction: inst.value } });
+            d.instruction = inst.value.trim(); status("Instruction saved");
+          } catch (err) { status(err.message, "bad"); }
+        };
+        pts.append(h("li", {}, h("strong", {}, d.label), " ", kindPill(d.kind),
+          d.data_needed ? h("div", { class: "muted" }, "Needs: " + d.data_needed) : null,
+          d.example ? h("div", { class: "eg" }, "e.g. " + d.example) : null, inst));
+      });
       const toggle = h("button", { class: "btn small ghost bd-rm", title: gone ? "Keep this slide in the deck" : "Leave this slide out of the deck",
         onclick: e => { e.preventDefault(); e.stopPropagation(); toggleRemoved(s.slide); } }, gone ? "↩ Restore" : "🗑 Remove");
       box.append(h("details", { class: "bd-slide" + (gone ? " removed" : "") },
@@ -180,10 +202,22 @@
 
   function renderFiles() {
     const ul = clear($("#tplFileList"));
-    ((TPL.run && TPL.run.files) || []).forEach(f => ul.append(h("li", {},
-      h("span", { class: "nm" }, "📄 " + f.name), h("span", { class: "muted" }, `${f.chars.toLocaleString()} characters`),
-      f.warning ? h("span", { class: "warn" }, f.warning) : null,
-      h("button", { title: "Remove", onclick: () => removeFile(f.name) }, "✕"))));
+    ((TPL.run && TPL.run.files) || []).forEach(f => {
+      // what the workbook's own Index says each sheet holds, and where it disagrees with the real sheets
+      const idx = f.index || [];
+      const indexView = idx.length || (f.index_warnings || []).length ? h("details", { class: "idx" },
+        h("summary", {}, `📑 Index read: ${idx.length} sheet${idx.length === 1 ? "" : "s"}` +
+          ((f.index_warnings || []).length ? ` · ${f.index_warnings.length} to check` : "")),
+        ...(f.index_warnings || []).map(w => h("div", { class: "warn" }, "⚠ " + w)),
+        h("ul", {}, ...idx.map(e => h("li", {},
+          h("strong", {}, `${e.no ? "Sheet " + e.no + " · " : ""}${e.name}`), " — ", e.about || "(no description in the Index)", " ",
+          h("span", { class: "muted" }, !e.exists ? "(sheet not found)" : e.rows ? `(${e.rows} rows)` : "(empty this time)"),
+          e.notes ? h("div", { class: "muted" }, "Notes: " + e.notes) : null)))) : null;
+      ul.append(h("li", {},
+        h("span", { class: "nm" }, "📄 " + f.name), h("span", { class: "muted" }, `${f.chars.toLocaleString()} characters`),
+        f.warning ? h("span", { class: "warn" }, f.warning) : null,
+        h("button", { title: "Remove", onclick: () => removeFile(f.name) }, "✕"), indexView));
+    });
   }
 
   function updateFill() {
@@ -303,12 +337,13 @@
     if (coverage !== "full") {
       head.insertBefore(h("span", { class: "pill warn" }, coverage === "none" ? "No data available" : "Partial data"), head.querySelector(".spacer"));
     }
+    // this note is for you only: it is NOT written on the slide
     const coverageNote = coverage === "full" ? null : h("div", { class: "tpl-alert" },
       h("strong", {}, coverage === "none" ? "No data available for this slide. " : "Your data only partly covers this slide. "),
       res.data_reason || "",
       h("div", {}, coverage === "none"
-        ? "The slide is still in the deck and says the data wasn't available; it contains no numbers. Add the data and rebuild to fill it in."
-        : "The slide uses what the data has and states what is missing. Add the missing data and rebuild to complete it."));
+        ? "The slide is in the deck as an outline: the topic and what it should cover, with no numbers. Nothing about missing data appears on it. Add the data and rebuild to fill it in."
+        : "The slide shows only what your data supports, and doesn't mention the gap. Add the missing data and rebuild to complete it."));
 
     const field = (label, el) => h("label", {}, label, el);
     const kicker = h("input", { maxlength: "60" }), headline = h("input", { maxlength: "120" });
@@ -347,6 +382,7 @@
     const warn = clear($("#tplWarn"));
     const notes = [...(run.warnings || [])];
     const missing = run.review.reduce((n, s) => n + s.items.filter(i => i.state === "not_found").length, 0);
+    notes.push(...(run.data_notes || []));   // new slides the data doesn't fully cover (not written on the slides)
     if (missing) notes.unshift(`${missing} item${missing > 1 ? "s" : ""} had no matching data and still show last period's values (marked ⚠ below).`);
     if (notes.length) warn.append(h("div", { class: "tpl-alert" }, h("strong", {}, "Please check"), h("ul", {}, ...notes.map(n => h("li", {}, n)))));
 

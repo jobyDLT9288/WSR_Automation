@@ -391,6 +391,20 @@ holding LAST period's values;
 - the new data: exact statistics computed by a program, followed by the raw file contents;
 - the new reporting period and optional notes from the user.
 
+The new data is usually RAW EXPORTS, one per sheet, named for what they hold (Incidents, Change Requests, Service \
+Requests, Vulnerabilities, ... and any others the team adds), plus a Report_Info sheet (period, preparer) and a Notes \
+sheet (context nobody exports: change restrictions, KT status, next steps). Most figures in the deck, such as KPIs, \
+daily or weekly trends, breakdowns by category or priority, ageing buckets and totals, are NOT typed anywhere: derive \
+them from the raw rows, using the program-computed statistics for every count (they include per-day and per-week \
+counts of date columns). A sheet's name tells you what its rows are.
+
+Each Excel file begins with an INDEX block written by the data owner: for every sheet its number, name, what it \
+contains, how many data rows it has and any notes on how to read it. Treat the index as authoritative for what a \
+sheet is and what its columns mean. A sheet marked NOT LISTED is known only by its name; an empty sheet means no \
+data this time. The template analysis tells you what each figure needs. Where a data point carries an OWNER'S \
+INSTRUCTION, follow it exactly: it defines how that figure must be worked out, and it overrides your own reading \
+of what the figure means.
+
 Rules:
 - Everything in the deck that the new data covers is STALE and must be replaced. Never leave last period's number, \
 date or claim in place for something the data speaks to.
@@ -463,10 +477,14 @@ def fill_template(inv: list[dict], analysis: dict | None, data_text: str, profil
     if notes.strip():
         parts += ["", "Notes from the user:", notes.strip()]
     if analysis:
-        parts += ["", "What each slide covers:"]
+        parts += ["", "What each slide covers and what data each figure needs (from the template analysis):"]
         for s in analysis["slides"]:
-            parts.append(f"- Slide {s['slide']} ({s['topic']}): " + "; ".join(
-                f"{d['label']} [{', '.join(d['element_ids'])}]" for d in s["data_points"]))
+            parts.append(f"- Slide {s['slide']} ({s['topic']}): {s['summary']}")
+            for d in s["data_points"]:
+                line = f"    * {d['label']} [{', '.join(d['element_ids'])}] needs: {d['data_needed']}"
+                if d.get("instruction"):
+                    line += f"  || OWNER'S INSTRUCTION (follow it exactly): {d['instruction']}"
+                parts.append(line)
     parts += ["", "Deck elements holding last period's values:", json.dumps(inv, ensure_ascii=False), ""]
     if profile_text.strip():
         parts += ["Exact statistics computed by the program from the uploaded spreadsheets (use these for counts "
@@ -493,6 +511,9 @@ CHART_TYPE_HELP = {"bar": "vertical columns", "barh": "horizontal bars", "stacke
 PLAN_SYSTEM = """You plan NEW slides for an existing report deck. For each slide the owner gives a heading, a \
 description of what the slide should show and what they expect from it, and a chart type. You also get the data \
 files (exact program-computed statistics, then the raw contents).
+
+Each Excel file begins with an INDEX block saying what every sheet holds (and any notes on its columns): use it to \
+choose the right sheet and columns.
 
 You do NOT calculate the numbers. You write queries, and the program runs them exactly on the spreadsheet. A query \
 groups the rows of one sheet:
@@ -613,16 +634,18 @@ For each slide return:
 changes, outliers), quoting figures from the tables.
 - `derivation`: one sentence on how the numbers were obtained, e.g. "Count of incidents per day from the Incident \
 sheet, split by priority." If a table failed to compute or the tables don't show what the owner asked for, say so \
-here plainly instead of filling the gap.
+here plainly instead of filling the gap. (`derivation` is shown to the owner next to the slide, never on it.)
 
-Every slide is built, even when the data is incomplete. Each slide has a DATA STATUS:
+Every slide is built, even when the data is incomplete. Each slide has a DATA STATUS. The status is reported to the \
+owner separately, OUTSIDE the slide, so the slide itself must never mention missing or unavailable data, a data \
+gap, or anything to be added later: no bullet, headline or label about it. Write it as an ordinary slide.
 - COMPLETE: write it normally.
-- PARTIAL: build the slide from what the tables DO show, and state plainly ON THE SLIDE what is missing, as the last \
-bullet (e.g. "No customer satisfaction data was available in the uploaded file."). Do not estimate the missing part.
-- NONE: there are no tables. Still write the slide, but say so: a headline such as "No satisfaction data for this \
-period", and 2 or 3 bullets that state what the slide was meant to show and that the data was not available in the \
-uploaded file (e.g. "The uploaded data contains no satisfaction scores." / "Figures will be added once the data is \
-available."). Use no numbers at all. Word it for the finished deck, not as a message to the user.
+- PARTIAL: write the slide from what the tables DO show, as if that were the whole brief. Say nothing about the part \
+that is missing and do not estimate it.
+- NONE: there are no tables. Write a clean outline slide: the headline is simply the topic taken from the heading \
+(a label, not a finding), and 2 or 3 bullets are short topic labels for what the slide is meant to cover (e.g. \
+"Satisfaction score by team", "Change on the previous period"), taken from the owner's description. They must be \
+labels, not statements of fact: no numbers, no results, no claims. Never write that data is unavailable.
 Neutral, professional status-report tone."""
 
 WRITE_SCHEMA = {

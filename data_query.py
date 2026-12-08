@@ -30,13 +30,19 @@ def load_tables(path: Path) -> dict:
     """{sheet name: {"columns": [...], "rows": [{column: value}, ...]}} for an .xlsx or .csv file.
 
     The header is the first row with at least two non-empty cells (same rule as data_profile)."""
-    ext = path.suffix.lower()
+    return load_tables_bytes(path.read_bytes(), path.suffix.lower())
+
+
+def load_tables_bytes(data: bytes, ext: str) -> dict:
+    """Same as load_tables, for a file already in memory. `ext` is '.xlsx' or '.csv'."""
     if ext == ".xlsx":
         import openpyxl
-        wb = openpyxl.load_workbook(io.BytesIO(path.read_bytes()), data_only=True)
-        raw = {ws.title: [list(r) for r in ws.iter_rows(values_only=True)] for ws in wb.worksheets if ws.sheet_state == "visible"}
+        wb = openpyxl.load_workbook(io.BytesIO(data), data_only=True)
+        from data_profile import SKIP_SHEETS   # README and Index sheets are never data
+        raw = {ws.title: [list(r) for r in ws.iter_rows(values_only=True)] for ws in wb.worksheets
+               if ws.sheet_state == "visible" and ws.title.strip().lower() not in SKIP_SHEETS}
     elif ext == ".csv":
-        raw = {"csv": list(csv.reader(io.StringIO(path.read_bytes().decode("utf-8-sig", errors="replace"))))}
+        raw = {"csv": list(csv.reader(io.StringIO(data.decode("utf-8-sig", errors="replace"))))}
     else:
         return {}
     out = {}

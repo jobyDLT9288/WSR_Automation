@@ -75,8 +75,19 @@ body:not([data-mode="template"]) #tplApp { display: none; }
 .rv-item select { width: auto; padding: 5px 8px; background: var(--card); color: var(--ink); border: 1px solid var(--line); border-radius: 6px; }
 .rv-col label { display: block; margin-bottom: 8px; }
 
+.feed-links { margin: 0 0 12px; padding: 10px 14px; border-radius: 10px; font-size: 14px;
+  background: color-mix(in srgb, var(--accent) 10%, var(--card)); }
+.feed-links a { color: var(--accent); font-weight: 600; text-decoration: none; }
+.feed-links a:hover { text-decoration: underline; }
+
 .tpl-files { list-style: none; margin: 8px 0 14px; padding: 0; display: flex; flex-direction: column; gap: 6px; }
 .tpl-files li { display: flex; align-items: center; gap: 10px; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; }
+.tpl-files li { flex-wrap: wrap; }
+.tpl-files .idx { flex: 0 0 100%; font-size: 13px; }
+.tpl-files .idx summary { cursor: pointer; color: var(--muted); }
+.tpl-files .idx ul { margin: 6px 0 0; padding-left: 20px; }
+.tpl-files .idx li { display: list-item; background: none; border: 0; padding: 2px 0; }
+.bd-inst { width: 100%; margin-top: 6px; font-size: 13px; }
 .tpl-files .nm { flex: 1; font-weight: 600; word-break: break-all; }
 .tpl-files .warn { color: var(--bad); font-size: 13px; }
 .tpl-files button { border: 0; background: none; cursor: pointer; color: var(--muted); font-size: 16px; }

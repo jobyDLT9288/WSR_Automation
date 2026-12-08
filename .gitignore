@@ -4,6 +4,9 @@ data/
 uploads/
 __pycache__/
 
+# Office lock files left behind while a file is open
+~$*
+
 # generated template breakdowns (regenerable cache; stays local)
 ppt_templates/_analysis/
 ppt_templates/*.analysis.json
