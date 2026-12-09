@@ -2,22 +2,52 @@
 
 Flask app that builds a Weekly Status Report PowerPoint slide by slide, with Claude helping on each slide.
 
-## Getting started
-Double-click **`Start WSR.bat`**. On a fresh clone it sets everything up (checks Python, creates `.venv`, installs `requirements.txt`, asks once for your Claude key / gateway and tests it, offers a Desktop icon) and then starts the app and opens your browser. Later starts are one double-click; new packages after a `git pull` are installed automatically. `Change WSR settings.bat` re-enters the key. `python run_app.py` does the same from a terminal (`--port`, `--no-browser`); `python app.py` is the auto-reloading development server.
+## Quick start
+**Double-click `Start WSR.bat`.** That's the whole thing — it works from a completely fresh `git clone` with nothing else installed. The only prerequisite is **Python 3.10 or newer** on the machine (get it from [python.org](https://www.python.org/downloads/) and tick *Add python.exe to PATH*; the batch file tells you if it's missing).
 
-## Setup by hand
+### How to launch it, step by step
+1. **Get the project onto your computer** — either `git clone` the repo, or download/unzip it — anywhere you like.
+2. **Open that folder** (`WSR_Automation`) in File Explorer.
+3. **Double-click `Start WSR.bat`** (the file named *Start WSR*, type "Windows Batch File"). A black terminal window opens — that's normal, leave it open.
+   - If Windows shows a blue *"Windows protected your PC"* / unrecognized-app warning (SmartScreen, because the file isn't signed), click **More info**, then **Run anyway**. This only happens once per file.
+4. **The first time only**, the window asks you a few questions (see the numbered steps below) — answer them, pasting your Claude key when asked. Nothing is sent anywhere except straight to Anthropic/your gateway.
+5. Your **browser opens automatically** to `http://127.0.0.1:5000` — the app is now running.
+6. To stop the app, close that black terminal window (or press `Ctrl+C` inside it). To use it again later, just double-click the **WSR Automation** Desktop icon it created, or `Start WSR.bat` again — no more questions, it goes straight to opening the browser.
+
+The first time, `Start WSR.bat` sets everything up on its own:
+1. Creates the project's private `.venv` environment.
+2. Installs everything in `requirements.txt` (needs internet; a minute or so).
+3. Asks **once** for how to reach Claude — either an Anthropic key (`sk-ant-...`), or a company gateway address + key + model name. The key is hidden as you type and saved to a private `.env` file next to `app.py` (never uploaded to GitHub).
+4. Offers to send one tiny test request so you know straight away if the key/gateway works, and lets you re-enter it if not.
+5. Offers to put a **WSR Automation** icon on your Desktop.
+6. Starts the app and opens it in your browser at **http://127.0.0.1:5000**.
+
+After that, every start is just the one double-click (on the icon or on `Start WSR.bat` again) — it skips straight to step 6. If a later `git pull` adds a new package to `requirements.txt`, it's installed automatically on the next start.
+
+| To... | Do this |
+|---|---|
+| Start the app day-to-day | Double-click the **WSR Automation** Desktop icon, or `Start WSR.bat` |
+| Change the key / gateway / model | Double-click **`Change WSR settings.bat`**, then restart the app |
+| Start from a terminal | `.\.venv\Scripts\python run_app.py` (flags: `--port 8080`, `--no-browser`) |
+| Run the auto-reloading dev server instead | `.\.venv\Scripts\python app.py` |
+| Full walkthrough, troubleshooting, FAQ | Click **? Help** in the app's top-right corner, or open `/help` |
+
+### Setup by hand (if you'd rather not use the batch file)
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\pip install -r requirements.txt
 ```
-Create a `.env` file next to `app.py`:
+Create a `.env` file next to `app.py` — one setting per line, no quotes, no spaces around `=`:
 ```
 ANTHROPIC_API_KEY=your-key
-# CLAUDE_MODEL=claude-opus-5-5   (optional)
+# ANTHROPIC_BASE_URL=https://your-gateway-address   (only if using a company gateway)
+# CLAUDE_MODEL=claude-opus-5-5                       (optional; default shown)
 ```
 Run: `.\.venv\Scripts\python app.py` → http://127.0.0.1:5000
 
 ## How it works
+*(The in-app **Help** page — click **? Help** top-right, or visit `/help` — covers all of this with more detail, screenshots-in-words, and troubleshooting.)*
+
 - Per slide: enter data (or import txt/csv/docx/xlsx/pdf) → add images + descriptions → **Compile with Claude** → refine in the chat → **accept**.
 - **Next** swipes to a fresh slide. **Finish** (or the last dot) opens template selection and export.
 - Templates: drop approved `.pptx` files in `ppt_templates/` (a plain `default.pptx` is created if empty). Layouts named "Title and Content" are used when present.
